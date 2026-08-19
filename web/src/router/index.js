@@ -48,7 +48,6 @@ const FinalShellActive = () => import('../pages/FinalShellActive.vue')
 const MemeMaker = () => import('../pages/MemeMaker.vue')
 const ImageViewerWindow = () => import('../pages/ImageViewerWindow.vue')
 const CloudManagement = () => import('../pages/CloudManagement.vue')
-const NovelReader = () => import('../pages/NovelReader.vue')
 const SftpFileEditorWindow = () => import('../pages/SftpFileEditorWindow.vue')
 const CollectionTerminalWindow = () => import('../pages/CollectionTerminalWindow.vue')
 
@@ -114,7 +113,6 @@ export default createRouter({
     { path: '/calendar', name: 'calendar', component: Calendar, meta: { title: 'My Calendar' } },
     { path: '/settings', name: 'settings', component: Settings, meta: { title: 'Settings' } },
     { path: '/cloud-management', name: 'cloudManagement', component: CloudManagement, meta: { title: '云端管理' } },
-    { path: '/novel-reader', name: 'novelReader', component: NovelReader, meta: { title: '小说阅读器' } },
     { path: '/:pathMatch(.*)*', redirect: '/home' },
   ]
 })

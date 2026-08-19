@@ -105,15 +105,6 @@ export const featureGroups = [
     ],
   },
   {
-    key: 'slacking',
-    title: '摸鱼工具',
-    tone: 'amber',
-    icon: 'CoffeeCup',
-    items: [
-      { label: '小说阅读器', description: '导入书源搜索小说，独立窗口阅读体验。', icon: 'Reading', to: '/novel-reader', keywords: ['novel', 'reader', '小说', '阅读', '书源'] },
-    ],
-  },
-  {
     key: 'other',
     title: '其他',
     tone: 'pink',
