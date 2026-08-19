@@ -12,9 +12,10 @@ import (
 )
 
 type Claims struct {
-	UserID   uint            `json:"userId"`
-	Username string          `json:"username"`
-	Role     models.UserRole `json:"role"`
+	UserID    uint            `json:"userId"`
+	Username  string          `json:"username"`
+	Role      models.UserRole `json:"role"`
+	TokenType string          `json:"tokenType,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -44,7 +45,7 @@ func JWTAuth(secret string) gin.HandlerFunc {
 		}
 
 		claims, ok := token.Claims.(*Claims)
-		if !ok {
+		if !ok || claims.TokenType == "refresh" {
 			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "message": "无法解析认证信息"})
 			c.Abort()
 			return

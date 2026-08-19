@@ -26,8 +26,13 @@ type LoginRequest struct {
 }
 
 type LoginResponse struct {
-	Token string              `json:"token"`
-	User  models.UserResponse `json:"user"`
+	Token        string              `json:"token"`
+	RefreshToken string              `json:"refreshToken"`
+	User         models.UserResponse `json:"user"`
+}
+
+type RefreshRequest struct {
+	RefreshToken string `json:"refreshToken" binding:"required"`
 }
 
 func Register(c *gin.Context) {
@@ -94,7 +99,7 @@ func Register(c *gin.Context) {
 	}
 
 	jwtSecret := c.MustGet("jwtSecret").(string)
-	token, err := generateToken(user, jwtSecret)
+	token, refreshToken, err := generateTokenPair(user, jwtSecret)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "生成令牌失败"})
 		return
@@ -104,8 +109,7 @@ func Register(c *gin.Context) {
 		"code":    200,
 		"message": "注册成功",
 		"data": LoginResponse{
-			Token: token,
-			User:  user.ToResponse(),
+			Token: token, RefreshToken: refreshToken, User: user.ToResponse(),
 		},
 	})
 }
@@ -145,7 +149,7 @@ func Login(c *gin.Context) {
 	}
 
 	jwtSecret := c.MustGet("jwtSecret").(string)
-	token, err := generateToken(user, jwtSecret)
+	token, refreshToken, err := generateTokenPair(user, jwtSecret)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "生成令牌失败"})
 		return
@@ -155,23 +159,68 @@ func Login(c *gin.Context) {
 		"code":    200,
 		"message": "登录成功",
 		"data": LoginResponse{
-			Token: token,
-			User:  user.ToResponse(),
+			Token: token, RefreshToken: refreshToken, User: user.ToResponse(),
 		},
 	})
 }
 
-func generateToken(user models.User, secret string) (string, error) {
+func generateToken(user models.User, secret string, tokenType string, lifetime time.Duration) (string, error) {
 	claims := middleware.Claims{
-		UserID:   user.ID,
-		Username: user.Username,
-		Role:     user.Role,
+		UserID:    user.ID,
+		Username:  user.Username,
+		Role:      user.Role,
+		TokenType: tokenType,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(7 * 24 * time.Hour)),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(lifetime)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString([]byte(secret))
+}
+
+func generateTokenPair(user models.User, secret string) (string, string, error) {
+	accessToken, err := generateToken(user, secret, "access", 7*24*time.Hour)
+	if err != nil {
+		return "", "", err
+	}
+	refreshToken, err := generateToken(user, secret, "refresh", 30*24*time.Hour)
+	return accessToken, refreshToken, err
+}
+
+func Refresh(c *gin.Context) {
+	var req RefreshRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "缺少刷新令牌"})
+		return
+	}
+	secret := c.MustGet("jwtSecret").(string)
+	token, err := jwt.ParseWithClaims(req.RefreshToken, &middleware.Claims{}, func(t *jwt.Token) (interface{}, error) {
+		return []byte(secret), nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+	claims, ok := tokenClaims(token)
+	if err != nil || !ok || claims.TokenType != "refresh" {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "message": "刷新令牌已过期或无效"})
+		return
+	}
+	var user models.User
+	if err := database.DB.First(&user, claims.UserID).Error; err != nil || user.Status != models.StatusActive {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "message": "账号不可用"})
+		return
+	}
+	accessToken, refreshToken, err := generateTokenPair(user, secret)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "刷新令牌失败"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 200, "data": LoginResponse{Token: accessToken, RefreshToken: refreshToken, User: user.ToResponse()}})
+}
+
+func tokenClaims(token *jwt.Token) (*middleware.Claims, bool) {
+	if token == nil {
+		return nil, false
+	}
+	claims, ok := token.Claims.(*middleware.Claims)
+	return claims, ok && token.Valid
 }

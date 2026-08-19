@@ -77,6 +77,7 @@ export const featureGroups = [
       { label: '图片编辑', description: '裁剪、旋转、调色、文字和水印处理。', icon: 'EditPen', to: '/image-editor', keywords: ['image', 'edit'] },
       { label: '图片压缩', description: '按质量、尺寸和格式批量压缩图片。', icon: 'Picture', to: '/image-compress', keywords: ['compress'] },
       { label: '格式转换', description: '在 PNG、JPEG、WebP 等格式间转换。', icon: 'Switch', to: '/image-convert', keywords: ['convert'] },
+      { label: '元信息清理', description: '批量移除图片中的 EXIF、GPS 等元信息。', icon: 'Brush', to: '/image-metadata-clean', keywords: ['metadata', 'exif', 'gps', '隐私'] },
       { label: '文本转图片', description: '把文字或代码排版成可导出的图片。', icon: 'Document', to: '/text-to-image', keywords: ['text'] },
       { label: '吧唧打印', description: '生成吧唧排版与打印导出画布。', icon: 'Collection', to: '/badge-print', keywords: ['print'] },
       { label: '拼豆工具', description: '把图片转换为拼豆网格和色号方案。', icon: 'Grid', to: '/perler-beads', keywords: ['perler'] },

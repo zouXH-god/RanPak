@@ -1,15 +1,13 @@
 <template>
   <div class="file-panel" :class="{ 'is-active': isActive }" @click="$emit('activate')">
     <div class="file-panel-nav">
-      <el-button :icon="ArrowLeft" circle size="small" @click="goBack" :disabled="pathSegments.length <= 0" />
-      <span class="path-sep">/</span>
-      <template v-for="(p, index) in pathSegments" :key="index">
-        <el-text class="path-crumb" @click="navigateTo(index)">{{ p }}</el-text>
-        <span class="path-sep">/</span>
-      </template>
+      <el-button :icon="ArrowLeft" circle size="small" @click="goBack" :disabled="isRootPath" />
+      <el-input v-model="pathInput" size="small" class="path-input" placeholder="输入完整路径，按 Enter 访问" @keyup.enter="navigateToInput" />
+      <el-button size="small" type="primary" plain @click="navigateToInput">访问</el-button>
     </div>
 
     <div class="file-panel-toolbar">
+      <el-input v-model="keyword" size="small" clearable :prefix-icon="Search" class="file-filter" placeholder="筛选文件名..." />
       <div class="sort-controls">
         <el-select v-model="sortField" size="small" class="w-[90px]">
           <el-option label="名称" value="name" />
@@ -35,7 +33,7 @@
         <template #default="{ row }">
           <div class="file-name-cell">
             <el-icon size="18"><Folder v-if="row.is_dir" /><Document v-else /></el-icon>
-            <span class="file-name-text" @click="row.is_dir ? enterDirectory(row.name) : null">{{ row.name }}</span>
+            <span class="file-name-text" @click="row.is_dir ? enterDirectory(row) : null">{{ row.name }}</span>
           </div>
         </template>
       </el-table-column>
@@ -51,7 +49,7 @@
 
 <script setup>
 import { ref, computed, onMounted, watch } from "vue";
-import { ArrowLeft, Folder, Document, Refresh } from "@element-plus/icons-vue";
+import { ArrowLeft, Folder, Document, Refresh, Search } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { getFileList } from "../utils/api/files.ts";
 
@@ -63,19 +61,20 @@ const props = defineProps({
 
 const emit = defineEmits(["activate", "selection-change", "path-change"]);
 
-const pathSegments = ref([]);
+const currentPath = ref(props.initialPath || "\\");
+const pathInput = ref(currentPath.value);
 const files = ref([]);
 const loading = ref(false);
 const sortField = ref("name");
 const sortOrder = ref("asc");
+const keyword = ref("");
 
-const currentPath = computed(() => {
-  if (pathSegments.value.length === 0) return "\\";
-  return pathSegments.value.join("\\") + "\\";
-});
+const isRootPath = computed(() => ["/", "\\", ""].includes(String(currentPath.value || "")));
+const pathSegments = computed(() => String(currentPath.value || "").split(/[\\/]+/).filter(Boolean));
 
 const sortedFiles = computed(() => {
-  const list = [...files.value];
+  const query = keyword.value.trim().toLocaleLowerCase();
+  const list = files.value.filter((file) => !query || String(file.name || "").toLocaleLowerCase().includes(query));
   const field = sortField.value;
   const asc = sortOrder.value === "asc";
   list.sort((a, b) => {
@@ -102,7 +101,9 @@ async function loadFiles(dirPath) {
   try {
     const res = await getFileList(dirPath);
     if (!res) return false;
-    files.value = res.data;
+    files.value = Array.isArray(res.data) ? res.data : [];
+    currentPath.value = dirPath || "\\";
+    pathInput.value = currentPath.value;
     return true;
   } catch (err) {
     ElMessage.error(err.message || "加载文件列表失败");
@@ -113,25 +114,39 @@ async function loadFiles(dirPath) {
 }
 
 async function goBack() {
-  if (pathSegments.value.length > 0) {
-    const popped = pathSegments.value.pop();
-    const result = await loadFiles(currentPath.value);
-    if (!result) pathSegments.value.push(popped);
-  }
+  if (isRootPath.value) return;
+  await loadFiles(parentPath(currentPath.value));
 }
 
-async function navigateTo(index) {
-  const oldPath = [...pathSegments.value];
-  pathSegments.value = pathSegments.value.slice(0, index + 1);
-  const result = await loadFiles(currentPath.value);
-  if (!result) pathSegments.value = oldPath;
+async function navigateToInput() {
+  const target = pathInput.value.trim();
+  if (!target) { pathInput.value = currentPath.value; return; }
+  const result = await loadFiles(target);
+  if (!result) pathInput.value = currentPath.value;
 }
 
-async function enterDirectory(name) {
-  pathSegments.value.push(name);
-  const result = await loadFiles(currentPath.value);
-  if (!result) pathSegments.value.pop();
+async function enterDirectory(row) {
+  await loadFiles(row.path || joinPath(currentPath.value, row.name));
 }
+
+function joinPath(base, name) {
+  const separator = String(base || '').includes('\\') ? '\\' : '/';
+  return `${String(base || separator).replace(/[\\/]+$/, '')}${separator}${name}`;
+}
+
+function parentPath(value) {
+  const source = String(value || '').trim();
+  if (!source || source === '/' || source === '\\') return processRoot();
+  const separator = source.includes('\\') ? '\\' : '/';
+  const trimmed = source.replace(/[\\/]+$/, '');
+  if (/^[A-Za-z]:$/.test(trimmed)) return '\\';
+  const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (index < 0) return processRoot();
+  if (/^[A-Za-z]:$/.test(trimmed.slice(0, index))) return `${trimmed.slice(0, index)}\\`;
+  return trimmed.slice(0, index) || separator;
+}
+
+function processRoot() { return window.electronAPI?.platform === 'win32' ? '\\' : '/'; }
 
 function refresh() {
   loadFiles(currentPath.value);
@@ -142,7 +157,7 @@ function onSelectionChange(val) {
 }
 
 function onRowDblClick(row) {
-  if (row.is_dir) enterDirectory(row.name);
+  if (row.is_dir) enterDirectory(row);
 }
 
 function formatSize(bytes) {
@@ -158,7 +173,7 @@ function formatTime(timestamp) {
   return new Date(timestamp * 1000).toLocaleString();
 }
 
-defineExpose({ currentPath, refresh, pathSegments });
+defineExpose({ currentPath, refresh, pathSegments, navigateToInput });
 </script>
 
 <style scoped>
@@ -183,6 +198,8 @@ defineExpose({ currentPath, refresh, pathSegments });
   gap: 2px;
   flex-shrink: 0;
 }
+.path-input { flex: 1; min-width: 0; }
+.path-input :deep(.el-input__inner) { font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; }
 .path-sep {
   margin: 0 2px;
   color: #999;
@@ -200,11 +217,12 @@ defineExpose({ currentPath, refresh, pathSegments });
 .file-panel-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
   padding: 4px 12px;
   border-bottom: 1px solid #f0f0f0;
   flex-shrink: 0;
 }
+.file-filter { flex: 1; min-width: 100px; }
 .sort-controls {
   display: flex;
   align-items: center;

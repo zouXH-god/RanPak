@@ -213,6 +213,23 @@ export async function batchProcessFiles(
     }
 }
 
+export async function cleanImageMetadata(
+    filePaths: string[],
+    outputDir: string,
+    keepIccProfile: boolean = false
+) {
+    return serverRequest(
+        "/image/metadata-clean",
+        "POST",
+        null,
+        {
+            file_paths: filePaths,
+            output_dir: outputDir,
+            keep_icc_profile: keepIccProfile,
+        }
+    )
+}
+
 /** 获取贴纸列表 */
 export async function fetchStickers() {
     return serverRequest("/image/stickers")

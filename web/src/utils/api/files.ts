@@ -20,8 +20,8 @@ export async function deleteFile(path: string) {
 }
 
 /** 批量重命名文件 */
-export async function renameFile(dir_path: string, regex: string, new_name: string, only_file: boolean = true) {
-    return await serverRequest("/files/rename", "PUT", {dir_path, regex, new_name, only_file})
+export async function renameFile(dir_path: string, regex: string, new_name: string, only_file: boolean = true, selected_names: string[] = []) {
+    return await serverRequest("/files/rename", "PUT", null, {dir_path, regex, new_name, only_file, selected_names})
 }
 
 /** 复制文件（小文件直接复制） */

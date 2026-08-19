@@ -30,6 +30,7 @@ RanPak 是一个基于 Electron、Vue 3 和本地 Node API 的桌面工具箱。
 - 图片编辑：裁剪、旋转、缩放、翻转、调色、模糊、锐化、灰度、文字和贴纸处理。
 - 图片压缩：按质量、尺寸和输出格式压缩图片。
 - 格式转换：支持 PNG、JPEG、WebP、TIFF、GIF 等常见格式。
+- 元信息清理：批量移除 EXIF、GPS、XMP、IPTC 等元信息，可选择保留 ICC 色彩配置。
 - 文本转图片：将文字或代码排版成可导出图片。
 - 吧唧打印：生成打印排版画布。
 - 拼豆工具：把图片转换为拼豆网格和色号方案。
@@ -360,6 +361,7 @@ catalog 是数组，示例：
 | POST | `/api/image/preview` | 图片工作流预览 |
 | POST | `/api/image/process` | 处理并导出图片 |
 | POST | `/api/image/batch` | 批量处理图片 |
+| POST | `/api/image/metadata-clean` | 批量清理图片元信息 |
 | GET | `/api/image/stickers` | 获取贴纸列表 |
 
 ### 视频

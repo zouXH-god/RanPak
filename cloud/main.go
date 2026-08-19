@@ -35,6 +35,7 @@ func main() {
 		{
 			auth.POST("/register", handlers.Register)
 			auth.POST("/login", handlers.Login)
+			auth.POST("/refresh", handlers.Refresh)
 		}
 
 		authProtected := api.Group("/auth")
@@ -45,14 +46,6 @@ func main() {
 			authProtected.POST("/totp/disable", handlers.TOTPDisable)
 		}
 
-		sync := api.Group("/sync")
-		sync.Use(middleware.JWTAuth(cfg.JWTSecret))
-		{
-			sync.GET("/status", handlers.GetSyncStatus)
-			sync.GET("/all", handlers.GetAllSyncData)
-			sync.GET("/:type", handlers.GetSyncData)
-			sync.POST("/:type/merge", handlers.MergeSyncData)
-		}
 		syncV2 := api.Group("/sync/v2")
 		syncV2.Use(middleware.JWTAuth(cfg.JWTSecret))
 		{

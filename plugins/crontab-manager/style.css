@@ -1,0 +1,132 @@
+.crontab-manager {
+  min-height: 320px;
+}
+
+.crontab-manager .cron-state {
+  display: grid;
+  min-height: 260px;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  color: #64748b;
+}
+
+.crontab-manager .cron-state .el-icon {
+  font-size: 30px;
+  color: #3b82f6;
+}
+
+.crontab-manager .cron-unavailable .el-icon {
+  font-size: 46px;
+  color: #f59e0b;
+}
+
+.crontab-manager .cron-unavailable small {
+  color: #94a3b8;
+}
+
+.crontab-manager .cron-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #f8fafc, #fff);
+  padding: 12px 14px;
+}
+
+.crontab-manager .cron-title,
+.crontab-manager .cron-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.crontab-manager .cron-title > span {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border-radius: 12px;
+  background: #dbeafe;
+  color: #2563eb;
+  font-size: 20px;
+}
+
+.crontab-manager .cron-title strong,
+.crontab-manager .cron-title small,
+.crontab-manager .cron-schedule,
+.crontab-manager .cron-human,
+.crontab-manager .cron-command,
+.crontab-manager .cron-note {
+  display: block;
+}
+
+.crontab-manager .cron-title strong { color: #0f172a; font-size: 14px; }
+.crontab-manager .cron-title small { margin-top: 2px; color: #64748b; font-size: 11px; }
+.crontab-manager .cron-schedule { color: #1d4ed8; font-size: 12px; font-weight: 700; }
+.crontab-manager .cron-human { margin-top: 3px; color: #94a3b8; font-size: 10px; }
+.crontab-manager .cron-command { overflow-wrap: anywhere; color: #334155; font-size: 12px; }
+.crontab-manager .cron-note { margin-top: 4px; color: #94a3b8; font-size: 11px; }
+
+.crontab-manager .cron-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.crontab-manager .cron-raw-editor textarea {
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.crontab-manager .cron-raw-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.crontab-manager .cron-field-help {
+  margin-top: 5px;
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.crontab-manager .cron-run-command {
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: #eff6ff;
+  padding: 9px 11px;
+  color: #1d4ed8;
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.crontab-manager .cron-run-output {
+  min-height: 180px;
+  max-height: 460px;
+  overflow: auto;
+  margin: 0;
+  border-radius: 9px;
+  background: #0f172a;
+  padding: 12px;
+  color: #e2e8f0;
+  font: 12px/1.6 Consolas, "Cascadia Mono", monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+@media (max-width: 900px) {
+  .crontab-manager .cron-head { align-items: flex-start; flex-direction: column; }
+  .crontab-manager .cron-actions { width: 100%; justify-content: flex-end; }
+}

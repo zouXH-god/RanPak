@@ -58,7 +58,7 @@ async function getFileList(inputPath) {
     }
 
     const stat = await fs.stat(target).catch(() => null);
-    if (!stat) return [];
+    if (!stat) throw new Error(`路径不存在: ${target}`);
     if (!stat.isDirectory()) {
         const info = await getFileInfo(target);
         return info ? [info] : [];
@@ -84,11 +84,13 @@ async function deletePath(filePath) {
     return true;
 }
 
-async function renameByRegex(dirPath, regexSource, newName, onlyFile = true) {
+async function renameByRegex(dirPath, regexSource, newName, onlyFile = true, selectedNames = []) {
     if (!fsSync.existsSync(dirPath)) return 0;
 
     const regex = new RegExp(regexSource);
-    const names = await fs.readdir(dirPath);
+    const allowed = new Set(Array.isArray(selectedNames) ? selectedNames.map(String) : []);
+    const names = (await fs.readdir(dirPath)).filter((name) => !allowed.size || allowed.has(name));
+    const replacement = String(newName || "").replace(/\\([1-9]\d*)/g, "\$$1");
     let seq = 0;
     let renamed = 0;
 
@@ -101,7 +103,8 @@ async function renameByRegex(dirPath, regexSource, newName, onlyFile = true) {
 
         seq += 1;
         regex.lastIndex = 0;
-        const nextName = name.replace(regex, newName).replaceAll("$i", String(seq));
+        const nextName = name.replace(regex, replacement).replaceAll("$i", String(seq));
+        if (!nextName || nextName === name || nextName.includes('/') || nextName.includes('\\')) continue;
         const nextPath = path.join(dirPath, nextName);
         if (fsSync.existsSync(nextPath)) continue;
 

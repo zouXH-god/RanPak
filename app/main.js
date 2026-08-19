@@ -1,9 +1,13 @@
-const { app, BrowserWindow, nativeImage, dialog, ipcMain, shell, screen, globalShortcut, safeStorage } = require('electron');
+const { app, BrowserWindow, nativeImage, dialog, ipcMain, shell, screen, globalShortcut, safeStorage, clipboard } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const tls = require('tls');
+const dns = require('dns');
+const nodeCrypto = require('crypto');
 const { ClickerRuntime } = require('./services/clicker');
 const { SshRuntime } = require('./services/ssh');
+const localCodex = require('./services/local-codex');
+const { CodexSshBridgeManager } = require('./services/codex-ssh-bridge');
 const localStore = require('./services/local-store');
 const badgeHistoryAssets = require('./services/badge-history-assets');
 const syncCrypto = require('./services/sync-crypto');
@@ -59,8 +63,13 @@ let reminderPayload = null;
 let timerDisplayPayload = null;
 const taskFlowWindows = new Map();
 const imageViewerWindows = new Map();
+const sftpEditorWindows = new Map();
+const sftpEditorDrags = new Map();
+let collectionTerminalWin = null;
+const collectionTerminals = new Map();
 let clickerRuntime;
 let sshRuntime;
+let codexSshBridge;
 let memeProcess = null;
 let appQuitting = false;
 let childShortcutSignature = '';
@@ -1515,6 +1524,113 @@ function openImageViewerWindow(payload = {}) {
     return viewerWin.id;
 }
 
+function sftpFileKey(file) { return `${file.profileId}\u0000${file.remotePath}`; }
+function sendSftpEditorWorkspace(entry) {
+    if (!entry?.win || entry.win.isDestroyed()) return;
+    entry.win.webContents.send('ssh:sftp-editor-workspace', {
+        windowId: entry.win.id, files: entry.files, activeKey: entry.activeKey,
+        drafts: Object.fromEntries(entry.drafts || []),
+    });
+}
+function createSftpEditorWindow(files = [], drafts = new Map()) {
+    const editorWin = new BrowserWindow({
+        width: 1100, height: 760, minWidth: 720, minHeight: 480, icon: getAppIcon(),
+        show: false, frame: true, backgroundColor: '#f8fafc', title: 'SFTP 编辑器',
+        webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, devTools: true },
+    });
+    const entry = { win: editorWin, files: [...files], activeKey: files[0] ? sftpFileKey(files[0]) : '', drafts: new Map(drafts) };
+    sftpEditorWindows.set(editorWin.id, entry);
+    editorWin.removeMenu?.();
+    editorWin.loadURL(buildRendererUrl('/sftp-file-editor'));
+    editorWin.once('ready-to-show', () => { sendSftpEditorWorkspace(entry); editorWin.show(); });
+    editorWin.on('closed', () => sftpEditorWindows.delete(editorWin.id));
+    return entry;
+}
+function openSftpEditorWindow(payload = {}) {
+    const profileId = String(payload.profileId || '').trim();
+    const remotePath = String(payload.remotePath || '').trim();
+    if (!profileId || !remotePath) throw new Error('文件编辑参数不完整');
+    const file = { profileId, remotePath };
+    const editorKey = sftpFileKey(file);
+    for (const [windowId, entry] of sftpEditorWindows) {
+        if (entry.win.isDestroyed() || !entry.files.some((item) => sftpFileKey(item) === editorKey)) continue;
+        entry.activeKey = editorKey; sendSftpEditorWorkspace(entry);
+        if (entry.win.isMinimized()) entry.win.restore();
+        entry.win.show();
+        entry.win.focus();
+        return windowId;
+    }
+    const primary = [...sftpEditorWindows.values()].find((entry) => !entry.win.isDestroyed());
+    if (!primary) return createSftpEditorWindow([file]).win.id;
+    primary.files.push(file); primary.activeKey = editorKey; sendSftpEditorWorkspace(primary);
+    if (primary.win.isMinimized()) primary.win.restore(); primary.win.show(); primary.win.focus();
+    return primary.win.id;
+}
+
+function collectionTerminalList() { return [...collectionTerminals.values()]; }
+function sendCollectionTerminals() {
+    if (collectionTerminalWin && !collectionTerminalWin.isDestroyed()) collectionTerminalWin.webContents.send('ssh:collection-terminals', collectionTerminalList());
+}
+function openCollectionTerminalWindow() {
+    if (collectionTerminalWin && !collectionTerminalWin.isDestroyed()) { collectionTerminalWin.show(); collectionTerminalWin.focus(); sendCollectionTerminals(); return; }
+    collectionTerminalWin = new BrowserWindow({
+        width: 1280, height: 800, minWidth: 800, minHeight: 520, icon: getAppIcon(), show: false,
+        title: '集合终端', backgroundColor: '#0f172a',
+        webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, devTools: true },
+    });
+    collectionTerminalWin.removeMenu?.(); collectionTerminalWin.loadURL(buildRendererUrl('/collection-terminal'));
+    collectionTerminalWin.once('ready-to-show', () => { sendCollectionTerminals(); collectionTerminalWin.show(); });
+    collectionTerminalWin.on('closed', () => { collectionTerminalWin = null; collectionTerminals.clear(); });
+}
+
+ipcMain.handle('ssh:collection-add', async (_event, payload = {}) => safeSshCall(() => {
+    const profileId = String(payload.profileId || ''), shellId = String(payload.shellId || '');
+    if (!profileId || !shellId) throw new Error('请先启动该终端 Shell');
+    const key = `${profileId}:${shellId}`; collectionTerminals.set(key, { key, profileId, shellId, title: String(payload.title || '终端'), profileName: String(payload.profileName || '') });
+    openCollectionTerminalWindow(); sendCollectionTerminals(); return true;
+}));
+ipcMain.handle('ssh:collection-list', async () => collectionTerminalList());
+ipcMain.handle('ssh:collection-remove', async (_event, key) => { collectionTerminals.delete(String(key)); sendCollectionTerminals(); return true; });
+
+ipcMain.handle('ssh:sftp-editor-open', async (_event, payload = {}) => safeSshCall(() => openSftpEditorWindow(payload)));
+ipcMain.handle('ssh:sftp-editor-payload', async (event) => {
+    const currentWindow = BrowserWindow.fromWebContents(event.sender);
+    const entry = currentWindow ? sftpEditorWindows.get(currentWindow.id) : null;
+    return entry ? { windowId: entry.win.id, files: entry.files, activeKey: entry.activeKey, drafts: Object.fromEntries(entry.drafts) } : null;
+});
+ipcMain.handle('ssh:sftp-editor-activate', async (event, key) => {
+    const current = BrowserWindow.fromWebContents(event.sender); const entry = current && sftpEditorWindows.get(current.id);
+    if (!entry || !entry.files.some((file) => sftpFileKey(file) === key)) return false;
+    entry.activeKey = key; sendSftpEditorWorkspace(entry); return true;
+});
+ipcMain.handle('ssh:sftp-editor-close-tab', async (event, key) => {
+    const current = BrowserWindow.fromWebContents(event.sender); const entry = current && sftpEditorWindows.get(current.id);
+    if (!entry) return false;
+    entry.files = entry.files.filter((file) => sftpFileKey(file) !== key); entry.drafts.delete(key);
+    if (!entry.files.length) { entry.win.close(); return true; }
+    if (entry.activeKey === key) entry.activeKey = sftpFileKey(entry.files[0]); sendSftpEditorWorkspace(entry); return true;
+});
+ipcMain.handle('ssh:sftp-editor-drag-begin', async (event, payload = {}) => {
+    const current = BrowserWindow.fromWebContents(event.sender); const entry = current && sftpEditorWindows.get(current.id);
+    const file = entry?.files.find((item) => sftpFileKey(item) === payload.key); if (!file) return null;
+    const token = String(payload.token || nodeCrypto.randomUUID()); sftpEditorDrags.set(token, { sourceId: current.id, file, draft: payload.draft || null, consumed: false }); return token;
+});
+ipcMain.handle('ssh:sftp-editor-drag-accept', async (event, token) => {
+    const targetWin = BrowserWindow.fromWebContents(event.sender); const target = targetWin && sftpEditorWindows.get(targetWin.id); const drag = sftpEditorDrags.get(token);
+    if (!target || !drag || drag.sourceId === targetWin.id) return false;
+    const source = sftpEditorWindows.get(drag.sourceId); const key = sftpFileKey(drag.file);
+    if (source) { source.files = source.files.filter((file) => sftpFileKey(file) !== key); if (source.activeKey === key) source.activeKey = source.files[0] ? sftpFileKey(source.files[0]) : ''; sendSftpEditorWorkspace(source); if (!source.files.length) source.win.close(); }
+    if (!target.files.some((file) => sftpFileKey(file) === key)) target.files.push(drag.file);
+    if (drag.draft) target.drafts.set(key, drag.draft); target.activeKey = key; drag.consumed = true; sendSftpEditorWorkspace(target); return true;
+});
+ipcMain.handle('ssh:sftp-editor-drag-end', async (_event, token) => {
+    const drag = sftpEditorDrags.get(token); sftpEditorDrags.delete(token); if (!drag || drag.consumed) return false;
+    const source = sftpEditorWindows.get(drag.sourceId); const key = sftpFileKey(drag.file);
+    if (!source || source.files.length <= 1) return false;
+    source.files = source.files.filter((file) => sftpFileKey(file) !== key); if (source.activeKey === key) source.activeKey = sftpFileKey(source.files[0]); sendSftpEditorWorkspace(source);
+    createSftpEditorWindow([drag.file], drag.draft ? new Map([[key, drag.draft]]) : new Map()); return true;
+});
+
 ipcMain.handle('image-viewer:open', async (_event, payload = {}) => {
     if (!payload || !payload.src) return false;
     openImageViewerWindow(payload);
@@ -2130,6 +2246,11 @@ function getSshRuntime() {
     return sshRuntime;
 }
 
+function getCodexSshBridge() {
+    if (!codexSshBridge) codexSshBridge = new CodexSshBridgeManager({ getRuntime: getSshRuntime });
+    return codexSshBridge;
+}
+
 async function safeSshCall(handler) {
     try {
         return { ok: true, data: await handler() };
@@ -2188,8 +2309,24 @@ ipcMain.handle('ssh:read-private-key-file', async () => {
 ipcMain.handle('ssh:list-preset-commands', async () => safeSshCall(() => getSshRuntime().listPresetCommands()));
 ipcMain.handle('ssh:save-preset-command', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().savePresetCommand(payload)));
 ipcMain.handle('ssh:delete-preset-command', async (_event, id = '') => safeSshCall(() => getSshRuntime().deletePresetCommand(id)));
+ipcMain.handle('ssh:import-preset-commands-file', async () => {
+    const result = await dialog.showOpenDialog(win, { title: '导入预设指令', properties: ['openFile'], filters: [{ name: 'JSON 文件', extensions: ['json'] }] });
+    if (result.canceled || !result.filePaths?.length) return { ok: true, data: null };
+    return safeSshCall(() => getSshRuntime().importPresetCommandsJson(fs.readFileSync(result.filePaths[0], 'utf-8')));
+});
+ipcMain.handle('ssh:export-preset-commands-file', async () => {
+    const result = await dialog.showSaveDialog(win, { title: '导出预设指令', defaultPath: 'ran-pak-ssh-presets.json', filters: [{ name: 'JSON 文件', extensions: ['json'] }] });
+    if (result.canceled || !result.filePath) return { ok: true, data: null };
+    return safeSshCall(() => {
+        fs.writeFileSync(result.filePath, JSON.stringify(getSshRuntime().exportPresetCommandsJson(), null, 2), 'utf-8');
+        return { filePath: result.filePath };
+    });
+});
 ipcMain.handle('ssh:connect', async (_event, id = '') => safeSshCall(() => getSshRuntime().connect(id)));
-ipcMain.handle('ssh:disconnect', async (_event, id = '') => safeSshCall(() => getSshRuntime().disconnect(id)));
+ipcMain.handle('ssh:disconnect', async (_event, id = '') => safeSshCall(async () => {
+    await getCodexSshBridge().revokeProfile(id);
+    return getSshRuntime().disconnect(id);
+}));
 ipcMain.handle('ssh:list-dir', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().listDir(payload)));
 ipcMain.handle('ssh:upload', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().upload(payload)));
 ipcMain.handle('ssh:download', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().download(payload)));
@@ -2197,6 +2334,26 @@ ipcMain.handle('ssh:download-temp', async (_event, payload = {}) => safeSshCall(
 ipcMain.handle('ssh:server-stats', async (_event, profileId = '') => safeSshCall(() => getSshRuntime().getServerStats(profileId)));
 ipcMain.handle('ssh:kill-process', async (_event, profileId = '', pid = 0) => safeSshCall(() => getSshRuntime().killProcess(profileId, pid)));
 ipcMain.handle('ssh:exec', async (_event, profileId = '', command = '') => safeSshCall(() => getSshRuntime().execCommand(profileId, command)));
+ipcMain.handle('ssh:copy-password', async (_event, profileId = '') => safeSshCall(() => {
+    const runtime = getSshRuntime();
+    const profile = runtime.getStoredProfile(profileId);
+    const password = runtime.getProfileAuth(profile).password;
+    if (!password) throw new Error('该服务器未配置密码');
+    clipboard.writeText(password);
+    return true;
+}));
+ipcMain.handle('ssh:resolve-profile-host', async (_event, profileId = '') => safeSshCall(async () => {
+    const profile = getSshRuntime().getStoredProfile(profileId);
+    const host = String(profile.host || '').trim().replace(/^\[|\]$/g, '');
+    if (!host) throw new Error('服务器 Host 为空');
+    const family = require('net').isIP(host);
+    if (family) return { address: host, family };
+    const addresses = await dns.promises.lookup(host, { all: true, verbatim: false });
+    const unique = addresses.filter((item, index, list) => list.findIndex((other) => other.address === item.address) === index);
+    const selected = unique.find((item) => item.family === 4) || unique[0];
+    if (!selected) throw new Error('未解析到服务器 IP');
+    return { address: selected.address, family: selected.family, addresses: unique };
+}));
 
 ipcMain.handle('http:fetch', async (_event, url = '', options = {}) => {
     try {
@@ -2209,6 +2366,7 @@ ipcMain.handle('http:fetch', async (_event, url = '', options = {}) => {
 });
 ipcMain.handle('ssh:download-dir', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().downloadDir(payload)));
 ipcMain.handle('ssh:read-remote-file', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().readRemoteFile(payload)));
+ipcMain.handle('ssh:inspect-remote-file', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().inspectRemoteFile(payload)));
 ipcMain.handle('ssh:write-remote-file', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().writeRemoteFile(payload)));
 ipcMain.handle('ssh:start-drag', async (event, filePath) => {
     if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: '文件不存在' };
@@ -2277,6 +2435,32 @@ ipcMain.handle('ssh-plugins:fetch-registry', async (_event, registryUrl = '') =>
 ipcMain.handle('ssh-plugins:list-bundled', async () => {
     try { return { ok: true, data: pluginManager.listBundledPlugins() }; }
     catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('ssh-plugins:codex-status', async () => {
+    try { return { ok: true, data: await localCodex.getStatus() }; }
+    catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('ssh-plugins:codex-install', async () => {
+    try { return { ok: true, data: await localCodex.install() }; }
+    catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('ssh-plugins:codex-connection-status', async (_event, profileId = '') => {
+    try { return { ok: true, data: getCodexSshBridge().connectionStatus(String(profileId || '')) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('ssh-plugins:codex-start', async (_event, payload = {}) => {
+    let bridge;
+    try {
+        bridge = await getCodexSshBridge().create(String(payload.profileId || ''));
+        return { ok: true, data: await localCodex.startSession({
+            bridge,
+            firstRequest: String(payload.firstRequest || ''),
+            guidance: String(payload.guidance || ''),
+        }) };
+    } catch (e) {
+        if (bridge?.id) await getCodexSshBridge().revoke(bridge.id);
+        return { ok: false, error: e.message };
+    }
 });
 
 // --- Cloud Sync IPC ---
@@ -2372,15 +2556,39 @@ ipcMain.handle('cloud-sync:get-status', async () => {
     catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('cloud-sync:login', async (_event, { url, username, password, totpCode }) => {
-    try { return { ok: true, data: await cloudSync.login(url, username, password, totpCode) }; }
+    try {
+        cloudSync.stopPolling();
+        syncCrypto.lock();
+        const data = await cloudSync.login(url, username, password, totpCode);
+        if (data?.code === 200) {
+            try { loadCachedSyncKey(); }
+            catch (error) { syncCrypto.lock(); console.error('[sync] account key cache unavailable:', error.message); }
+            cloudSync.startPolling(30000);
+        }
+        return { ok: true, data };
+    }
     catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('cloud-sync:register', async (_event, { url, username, password }) => {
-    try { return { ok: true, data: await cloudSync.register(url, username, password) }; }
+    try {
+        cloudSync.stopPolling();
+        syncCrypto.lock();
+        const data = await cloudSync.register(url, username, password);
+        if (data?.code === 200 && !data.pending) {
+            try { loadCachedSyncKey(); }
+            catch (error) { syncCrypto.lock(); console.error('[sync] account key cache unavailable:', error.message); }
+            cloudSync.startPolling(30000);
+        }
+        return { ok: true, data };
+    }
     catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('cloud-sync:logout', async () => {
-    try { return { ok: true, data: cloudSync.logout() }; }
+    try {
+        const data = cloudSync.logout();
+        syncCrypto.lock();
+        return { ok: true, data };
+    }
     catch (e) { return { ok: false, error: e.message }; }
 });
 ipcMain.handle('cloud-sync:sync-now', async () => {
@@ -2435,9 +2643,83 @@ ipcMain.handle('storage:migrate-legacy-local-storage', async (_event, entries) =
         return { ok: true, data: { migrated: true, count: safeEntries.length } };
     } catch (e) { return { ok: false, error: e.message }; }
 });
-ipcMain.handle('cloud-sync:create-recovery-key', async () => { try { if(!syncCrypto.status().locked)throw new Error('当前同步空间已有恢复密钥，请勿重复创建'); const result=await dialog.showSaveDialog({title:'保存 RanPak 恢复密钥',defaultPath:'ranpak-recovery-key.json',filters:[{name:'JSON',extensions:['json']}]}); if(result.canceled)return {ok:false,error:'已取消'}; if(cloudSync.isLoggedIn())await cloudSync.syncAll(); const data=syncCrypto.createRecovery(result.filePath); cacheSyncKey(); await syncV2.sync(); cloudSync.startPolling(30000); return {ok:true,data}; } catch(e){return {ok:false,error:e.message}} });
-function cacheSyncKey() { if (!safeStorage.isEncryptionAvailable()) return; const target=path.join(process.env.RAN_PAK_RUNTIME_DIR,'data','sync-key.bin'); fs.mkdirSync(path.dirname(target),{recursive:true}); fs.writeFileSync(target,safeStorage.encryptString(syncCrypto.exportForCache().toString('base64'))); }
-ipcMain.handle('cloud-sync:import-recovery-key', async () => { try { const result=await dialog.showOpenDialog({title:'导入 RanPak 恢复密钥',properties:['openFile'],filters:[{name:'JSON',extensions:['json']}]}); if(result.canceled)return {ok:false,error:'已取消'}; const data=syncCrypto.importRecovery(result.filePaths[0]); try { if(cloudSync.isLoggedIn())await syncV2.sync(); } catch(error) { syncCrypto.lock(); throw error; } cacheSyncKey(); cloudSync.startPolling(30000); return {ok:true,data}; } catch(e){return {ok:false,error:e.message}} });
+function syncKeyCachePath(config = cloudSync.loadCloudConfig()) {
+    if (!config?.url || !(config.userId || config.username)) return '';
+    const identity = `${String(config.url).replace(/\/+$/, '').toLowerCase()}|${config.userId || config.username}`;
+    const suffix = nodeCrypto.createHash('sha256').update(identity).digest('hex').slice(0, 24);
+    return path.join(process.env.RAN_PAK_RUNTIME_DIR, 'data', `sync-key-${suffix}.bin`);
+}
+function importEncryptedSyncKey(filePath) {
+    const raw = Buffer.from(safeStorage.decryptString(fs.readFileSync(filePath)), 'base64');
+    return syncCrypto.importFromCache(raw);
+}
+function loadCachedSyncKey({ allowLegacy = false } = {}) {
+    if (!safeStorage.isEncryptionAvailable() || !cloudSync.isLoggedIn()) return false;
+    const target = syncKeyCachePath();
+    if (target && fs.existsSync(target)) {
+        importEncryptedSyncKey(target);
+        return true;
+    }
+    const legacy = path.join(process.env.RAN_PAK_RUNTIME_DIR, 'data', 'sync-key.bin');
+    if (allowLegacy && fs.existsSync(legacy)) {
+        importEncryptedSyncKey(legacy);
+        cacheSyncKey();
+        return true;
+    }
+    return false;
+}
+function cacheSyncKey() {
+    if (!safeStorage.isEncryptionAvailable()) return false;
+    const exported = syncCrypto.exportForCache();
+    const target = syncKeyCachePath();
+    if (!exported || !target) throw new Error('恢复密钥缓存状态无效');
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, safeStorage.encryptString(exported.toString('base64')));
+    return true;
+}
+function restoreSyncKey(snapshot) {
+    syncCrypto.lock();
+    if (snapshot) syncCrypto.importFromCache(snapshot);
+}
+ipcMain.handle('cloud-sync:create-recovery-key', async () => {
+    if (!cloudSync.isLoggedIn()) return { ok: false, error: '请先登录云端账号' };
+    if (!syncCrypto.status().locked) return { ok: false, error: '当前同步空间已有恢复密钥，请勿重复创建' };
+    const result = await dialog.showSaveDialog({ title: '保存 RanPak 恢复密钥', defaultPath: 'ranpak-recovery-key.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (result.canceled || !result.filePath) return { ok: false, error: '已取消' };
+    const existed = fs.existsSync(result.filePath);
+    const previousFile = existed ? fs.readFileSync(result.filePath) : null;
+    try {
+        const data = syncCrypto.createRecovery(result.filePath);
+        await syncV2.sync();
+        cacheSyncKey();
+        cloudSync.startPolling(30000);
+        return { ok: true, data };
+    } catch (error) {
+        syncCrypto.lock();
+        try {
+            if (existed) fs.writeFileSync(result.filePath, previousFile);
+            else if (fs.existsSync(result.filePath)) fs.unlinkSync(result.filePath);
+        } catch {}
+        return { ok: false, error: error?.message || '创建恢复密钥失败' };
+    }
+});
+ipcMain.handle('cloud-sync:import-recovery-key', async () => {
+    const result = await dialog.showOpenDialog({ title: '导入 RanPak 恢复密钥', properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (result.canceled || !result.filePaths?.[0]) return { ok: false, error: '已取消' };
+    const previousKey = syncCrypto.exportForCache();
+    try {
+        if (!cloudSync.isLoggedIn()) throw new Error('请先登录云端账号');
+        const data = syncCrypto.importRecovery(result.filePaths[0]);
+        await syncV2.sync();
+        cacheSyncKey();
+        cloudSync.startPolling(30000);
+        return { ok: true, data };
+    } catch (error) {
+        restoreSyncKey(previousKey);
+        if (previousKey) cloudSync.startPolling(30000);
+        return { ok: false, error: error?.message || '导入恢复密钥失败' };
+    }
+});
 ipcMain.handle('cloud-sync:list-conflicts', async()=>({ok:true,data:localStore.conflicts()}));
 ipcMain.handle('cloud-sync:resolve-conflict', async(_event,id,choice,value,deleted)=>{try{const data=localStore.resolveConflict(id,choice,value,deleted);syncV2.schedule(0);return {ok:true,data}}catch(e){return {ok:false,error:e.message}}});
 ipcMain.handle('cloud-sync:resolve-conflicts', async(_event,ids,choice)=>{try{const data=localStore.resolveConflicts(ids,choice);syncV2.schedule(0);return {ok:true,data}}catch(e){return {ok:false,error:e.message}}});
@@ -2831,7 +3113,7 @@ app.whenReady().then(async () => {
         });
         if (change.origin !== 'remote' && localStore.isSyncable(change.type, change.id)) syncV2.schedule();
     });
-    try { const cached=path.join(process.env.RAN_PAK_RUNTIME_DIR,'data','sync-key.bin'); if(safeStorage.isEncryptionAvailable()&&fs.existsSync(cached)){const raw=Buffer.from(safeStorage.decryptString(fs.readFileSync(cached)),'base64');syncCrypto.importFromCache(raw);} } catch(e) { console.error('[sync] cached key unavailable:',e.message); }
+    try { loadCachedSyncKey({ allowLegacy: true }); } catch(e) { syncCrypto.lock(); console.error('[sync] cached key unavailable:',e.message); }
     // 恢复同步密钥后、自动同步启动前，将旧版 SSH 内层密文转换为跨设备可同步格式。
     getSshRuntime();
     const { startApiServer } = require('./services/api-server');
@@ -2916,6 +3198,7 @@ app.on('before-quit', () => {
     if (clickerRuntime) {
         clickerRuntime.dispose();
     }
+    codexSshBridge?.dispose?.();
     if (sshRuntime) {
         sshRuntime.dispose();
     }

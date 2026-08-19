@@ -19,6 +19,9 @@
 .nginx-manager .dir-picker-input { width: 260px; }
 .nginx-manager .dir-picker-input .el-input__wrapper { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .nginx-manager .dir-picker-btn { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
+.nginx-manager .site-save-dir-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; padding: 9px 10px; border: 1px solid #e5e7eb; border-radius: 8px; background: #f8fafc; }
+.nginx-manager .site-save-dir-label { color: #475569; font-size: 12px; font-weight: 600; }
+.nginx-manager .site-save-dir-hint { color: #94a3b8; font-size: 11px; }
 .nginx-manager .dir-browser-path { margin-bottom: 8px; }
 .nginx-manager .dir-browser-list { border: 1px solid #e5e7eb; border-radius: 8px; max-height: 360px; overflow-y: auto; }
 .nginx-manager .dir-browser-item { display: flex; align-items: center; gap: 8px; padding: 7px 12px; cursor: pointer; font-size: 13px; border-bottom: 1px solid #f5f5f5; transition: background .15s; }
@@ -28,6 +31,7 @@
 .nginx-manager .dir-browser-parent { color: #888; font-style: italic; }
 .nginx-manager .dir-browser-item.is-dir { font-weight: 500; }
 .nginx-manager .new-site-form { background: #f9fafb; border-radius: 8px; padding: 16px 16px 4px; border: 1px solid #eee; }
+.nginx-manager .new-site-save-path { color: #475569; font: 12px/1.5 Consolas, monospace; word-break: break-all; }
 .nginx-manager .loc-blocks-header { display: flex; align-items: center; justify-content: space-between; margin: 6px 0 6px; }
 .nginx-manager .loc-block-card { border: 1px solid #e5e7eb; border-radius: 6px; margin-bottom: 8px; overflow: hidden; background: #fff; }
 .nginx-manager .loc-block-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; user-select: none; background: #fafbfc; border-bottom: 1px solid #f0f0f0; transition: background .15s; }

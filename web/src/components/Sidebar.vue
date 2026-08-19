@@ -73,7 +73,7 @@ import appIconUrl from '../static/images/app-icon.png'
 
 const route = useRoute()
 const searchText = ref('')
-const openGroup = ref('image')
+const openGroup = ref('')
 const { favoriteKeySet, isFavorite, toggleFavorite } = useFavorites()
 const { hiddenSet } = useFeatureVisibility()
 

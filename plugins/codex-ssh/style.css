@@ -1,0 +1,17 @@
+.codex-ssh { display: grid; gap: 16px; padding: 4px 0; }
+.codex-ssh .codex-ssh-card { border: 1px solid #e5e7eb; border-radius: 16px; background: #fff; padding: 18px; box-shadow: 0 8px 24px rgba(15, 23, 42, .05); }
+.codex-ssh .codex-ssh-status { display: flex; align-items: center; justify-content: space-between; gap: 16px; background: linear-gradient(135deg, #f8fafc, #eef2ff); }
+.codex-ssh h3 { margin: 0; color: #172033; font-size: 16px; }
+.codex-ssh p { margin: 7px 0 0; color: #64748b; font-size: 13px; }
+.codex-ssh .codex-ssh-status p { display: flex; align-items: center; gap: 9px; }
+.codex-ssh .codex-ssh-install { display: flex; gap: 16px; }
+.codex-ssh .codex-ssh-install > .el-icon { flex: 0 0 auto; margin-top: 2px; color: #d97706; font-size: 28px; }
+.codex-ssh .codex-ssh-install-copy { flex: 1; }
+.codex-ssh code { display: block; margin: 13px 0; padding: 10px 12px; border-radius: 9px; color: #334155; background: #f1f5f9; font: 12px/1.5 Consolas, monospace; }
+.codex-ssh .codex-ssh-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.codex-ssh .codex-ssh-actions .el-button { margin-left: 0; }
+.codex-ssh .codex-ssh-session { display: grid; gap: 12px; }
+.codex-ssh .codex-ssh-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.codex-ssh .codex-ssh-session label { margin-top: 3px; color: #334155; font-size: 13px; font-weight: 600; }
+.codex-ssh .codex-ssh-session textarea { font-family: "Cascadia Code", Consolas, monospace; line-height: 1.55; }
+.codex-ssh .codex-ssh-start { justify-content: flex-end; margin-top: 4px; }

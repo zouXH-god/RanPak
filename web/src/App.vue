@@ -1,11 +1,14 @@
 <script setup>
 import Sidebar from './components/Sidebar.vue'
+import OpenPageRail from './components/OpenPageRail.vue'
 import { Close, FullScreen, Minus } from '@element-plus/icons-vue'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { useOpenPages } from './composables/useOpenPages'
 
 const route = useRoute()
 const isOverlay = computed(() => route.meta?.overlay === true)
+const { cacheKey } = useOpenPages()
 
 function minimizeWindow() {
   window.electronAPI?.minimizeWindow?.()
@@ -33,11 +36,18 @@ function closeWindow() {
         <el-icon><Close /></el-icon>
       </button>
     </div>
-    <div class="grid grid-cols-[16rem_1fr] gap-0 h-full">
+    <div class="grid grid-cols-[16rem_3.5rem_minmax(0,1fr)] gap-0 h-full">
       <Sidebar />
+      <OpenPageRail />
       <main class="min-h-screen bg-peach-50 h-full overflow-auto">
         <div class="top-app-region"></div>
-        <div class="pt-4 h-full min-h-0"><router-view /></div>
+        <div class="pt-4 h-full min-h-0">
+          <router-view v-slot="{ Component, route: currentRoute }">
+            <keep-alive :max="40">
+              <component :is="Component" :key="cacheKey(currentRoute)" />
+            </keep-alive>
+          </router-view>
+        </div>
       </main>
     </div>
   </div>

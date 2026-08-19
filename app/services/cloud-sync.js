@@ -3,6 +3,7 @@ const DEFAULT_CLOUD_CONFIG = {
     username: "",
     userId: 0,
     token: "",
+    refreshToken: "",
     role: "",
     lastSyncAt: 0,
     enabled: false,
@@ -12,6 +13,7 @@ let _config = null;
 let _syncTimer = null;
 let _syncInProgress = false;
 let _writingFromCloud = false;
+let _refreshPromise = null;
 
 function loadCloudConfig() {
     if (_config) return _config;
@@ -31,7 +33,7 @@ function saveCloudConfig(config) {
 
 function getCloudConfig() {
     const cfg = loadCloudConfig();
-    return { ...cfg, token: cfg.token ? "***" : "" };
+    return { ...cfg, token: cfg.token ? "***" : "", refreshToken: cfg.refreshToken ? "***" : "" };
 }
 
 function reloadConfig() {
@@ -44,7 +46,33 @@ function isLoggedIn() {
     return !!(cfg.url && cfg.token);
 }
 
-async function cloudRequest(method, endpoint, body = null) {
+async function refreshAccessToken() {
+    if (_refreshPromise) return _refreshPromise;
+    _refreshPromise = (async () => {
+        const cfg = loadCloudConfig();
+        if (!cfg.url || !cfg.refreshToken) throw new Error("云端认证已过期，请重新登录");
+        const response = await fetch(`${cfg.url.replace(/\/+$/, "")}/api/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken: cfg.refreshToken }),
+        });
+        const data = await response.json();
+        if (data.code !== 200 || !data.data?.token) throw new Error(data.message || "云端登录状态刷新失败");
+        saveCloudConfig({
+            ...loadCloudConfig(),
+            token: data.data.token,
+            refreshToken: data.data.refreshToken || cfg.refreshToken,
+            userId: data.data.user?.id || cfg.userId,
+            username: data.data.user?.username || cfg.username,
+            role: data.data.user?.role || cfg.role,
+            enabled: true,
+        });
+        return data.data.token;
+    })().finally(() => { _refreshPromise = null; });
+    return _refreshPromise;
+}
+
+async function cloudRequest(method, endpoint, body = null, retried = false) {
     const cfg = loadCloudConfig();
     if (!cfg.url || !cfg.token) {
         throw new Error("未配置云端服务或未登录");
@@ -65,6 +93,10 @@ async function cloudRequest(method, endpoint, body = null) {
     const data = await response.json();
 
     if (data.code === 401) {
+        if (!retried && cfg.refreshToken) {
+            await refreshAccessToken();
+            return cloudRequest(method, endpoint, body, true);
+        }
         _config = { ...loadCloudConfig(), token: "", enabled: false };
         saveCloudConfig(_config);
         throw new Error("云端认证已过期，请重新登录");
@@ -104,6 +136,7 @@ async function login(url, username, password, totpCode = "") {
         username,
         userId: data.data.user.id,
         token: data.data.token,
+        refreshToken: data.data.refreshToken || "",
         role: data.data.user.role,
         enabled: true,
         lastSyncAt: Date.now(),
@@ -139,6 +172,7 @@ async function register(url, username, password) {
         username,
         userId: data.data.user.id,
         token: data.data.token,
+        refreshToken: data.data.refreshToken || "",
         role: data.data.user.role,
         enabled: true,
         lastSyncAt: Date.now(),
@@ -306,84 +340,79 @@ async function syncDataType(type) {
     return result;
 }
 
+const SYNC_CATEGORY_META = {
+    'app_config:ai': { type: 'ai_config', label: 'AI 配置' },
+    'app_config:feature_visibility': { type: 'feature_visibility', label: '功能可见性' },
+    ssh_profile: { type: 'ssh_profile', label: 'SSH 连接' },
+    ssh_folder: { type: 'ssh_folder', label: 'SSH 连接分组' },
+    ssh_private_key: { type: 'ssh_private_key', label: 'SSH 私钥' },
+    ssh_import_source: { type: 'ssh_import_source', label: 'SSH 导入源' },
+    ssh_preset_command: { type: 'ssh_preset_command', label: 'SSH 预设指令' },
+    ssh_history: { type: 'ssh_history', label: 'SSH 历史' },
+    dns_account: { type: 'dns_account', label: '域名账号' },
+    local_storage: { type: 'local_storage', label: '应用偏好数据' },
+};
+
+function syncCategoryFor(entityType, entityId = '') {
+    return SYNC_CATEGORY_META[`${entityType}:${entityId}`] || SYNC_CATEGORY_META[entityType] || { type: entityType, label: entityType };
+}
+
+function getDataOverview() {
+    const store = require('./local-store');
+    const space = store.getMeta('active_sync_space') || '';
+    const categories = new Map(Object.values(SYNC_CATEGORY_META).map((meta) => [meta.type, { ...meta, count: 0, pending: 0, updatedAt: 0 }]));
+    for (const row of store.all()) {
+        if (!store.isSyncable(row.entity_type, row.entity_id)) continue;
+        const meta = syncCategoryFor(row.entity_type, row.entity_id);
+        const item = categories.get(meta.type) || { ...meta, count: 0, pending: 0, updatedAt: 0 };
+        item.count += 1;
+        item.updatedAt = Math.max(item.updatedAt, Number(row.updated_at || 0));
+        categories.set(meta.type, item);
+    }
+    for (const row of space ? store.pending(space, 10000) : []) {
+        const meta = syncCategoryFor(row.entity_type, row.entity_id);
+        const item = categories.get(meta.type) || { ...meta, count: 0, pending: 0, updatedAt: 0 };
+        item.pending += 1;
+        categories.set(meta.type, item);
+    }
+    const items = Array.from(categories.values());
+    return { items, total: items.reduce((sum, item) => sum + item.count, 0), pending: items.reduce((sum, item) => sum + item.pending, 0) };
+}
+
+function recordSyncAudit(entry = {}) {
+    const store = require('./local-store');
+    const cfg = loadCloudConfig();
+    const id = `sync-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    store.put('sync_audit', id, { id, username: cfg.username || '', createdAt: Date.now(), ...entry }, { noChangeLog: true });
+    const rows = store.list('sync_audit').sort((a, b) => Number(b.value?.createdAt || 0) - Number(a.value?.createdAt || 0));
+    for (const row of rows.slice(100)) store.remove('sync_audit', row.entity_id, { noChangeLog: true });
+}
+
+function listSyncAudits(limit = 50) {
+    const store = require('./local-store');
+    const cfg = loadCloudConfig();
+    const space = getStatus().syncSpaceId;
+    return store.list('sync_audit').map((row) => row.value)
+        .filter((item) => (space && item.syncSpaceId ? item.syncSpaceId === space : item.username === cfg.username))
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+        .slice(0, Math.min(Math.max(Number(limit) || 50, 1), 100));
+}
+
 async function syncAll() {
     if (!isLoggedIn()) throw new Error("未配置云端服务或未登录");
     const cryptoStatus = require('./sync-crypto').status();
-    if (!cryptoStatus.locked) {
-        const result = await require('./cloud-sync-v2').sync();
-        saveCloudConfig({ ...loadCloudConfig(), lastSyncAt: Date.now() });
-        return { summary: { protocolVersion: 2, ...result } };
-    }
-    if (_syncInProgress) throw new Error("同步正在进行中，请稍候");
-    _syncInProgress = true;
-
-    const results = {};
-    const types = Object.keys(DATA_TYPE_READERS);
-    const errors = [];
-    const summary = { pulled: [], unchanged: [], remoteMissing: [], merged: [] };
-
-    try {
-        // 手动同步始终全量拉取，不依赖更新时间戳或增量状态。
-        const remoteData = await fetchAllRemoteData() || {};
-        for (const type of types) {
-            try {
-                const remote = remoteData[type];
-                if (remote && remote.data != null && remote.data !== "") {
-                    const parsedRemote = typeof remote.data === "string" ? JSON.parse(remote.data) : remote.data;
-                    const localBefore = DATA_TYPE_READERS[type]();
-                    _syncVersions[type] = Number(remote.version || 0);
-                    _lastRemoteUpdatedAt[type] = Number(remote.updatedAt || 0);
-                    const mergedMigration = mergeLegacyMigrationData(type, localBefore, parsedRemote);
-                    await writeRemoteData(type, mergedMigration, "旧云端迁移写回失败");
-                    const localAfter = DATA_TYPE_READERS[type]();
-                    if (!dataContains(localAfter, parsedRemote)) {
-                        throw new Error(`云端数据写入后校验失败(${type})：本地存储内容与云端不一致`);
-                    }
-                    if (dataEquals(localBefore, localAfter)) summary.unchanged.push(type);
-                    else summary.pulled.push(type);
-                } else {
-                    _syncVersions[type] = 0;
-                    summary.remoteMissing.push(type);
-                }
-                results[type] = await syncDataType(type);
-                summary.merged.push(type);
-            } catch (e) {
-                results[type] = { error: e.message };
-                errors.push(`${type}: ${e.message}`);
-            }
-        }
-        saveCloudConfig({ ...loadCloudConfig(), lastSyncAt: Date.now() });
-    } finally {
-        _syncInProgress = false;
-    }
-
-    if (errors.length) throw new Error(`部分数据同步失败：${errors.join("；")}`);
-    return { types: results, summary };
+    if (cryptoStatus.locked) throw new Error('请先创建或导入恢复密钥以启用端到端加密同步');
+    const result = await require('./cloud-sync-v2').sync();
+    saveCloudConfig({ ...loadCloudConfig(), lastSyncAt: Date.now() });
+    return { summary: { protocolVersion: 2, ...result } };
 }
 
 // 防抖同步（本地数据变更后触发上传）
 let _debounceTimers = {};
 function triggerSync(type, delayMs = 3000) {
     if (_writingFromCloud) return;
-
-    if (!require('./sync-crypto').status().locked) {
-        require('./cloud-sync-v2').schedule(delayMs);
-        return;
-    }
-    if (!isLoggedIn()) return;
-
-    if (_debounceTimers[type]) {
-        clearTimeout(_debounceTimers[type]);
-    }
-
-    _debounceTimers[type] = setTimeout(async () => {
-        try {
-            await syncDataType(type);
-            saveCloudConfig({ ...loadCloudConfig(), lastSyncAt: Date.now() });
-        } catch (e) {
-            console.error(`[cloud-sync] 自动同步失败(${type}):`, e.message);
-        }
-    }, delayMs);
+    if (!isLoggedIn() || require('./sync-crypto').status().locked) return;
+    require('./cloud-sync-v2').schedule(delayMs);
 }
 
 // 定时轮询云端状态，检测远端数据变更
@@ -434,12 +463,8 @@ async function checkRemoteUpdates() {
 
 function startPolling(intervalMs = 30000) {
     stopPolling();
-    if (!isLoggedIn()) return;
-    if (!require('./sync-crypto').status().locked) {
-        require('./cloud-sync-v2').startPolling(intervalMs);
-        return;
-    }
-    _pollInterval = setInterval(checkRemoteUpdates, intervalMs);
+    if (!isLoggedIn() || require('./sync-crypto').status().locked) return;
+    require('./cloud-sync-v2').startPolling(intervalMs);
 }
 
 function stopPolling() {
@@ -463,7 +488,7 @@ function getStatus() {
         lastSyncAt: cfg.lastSyncAt,
         enabled: cfg.enabled,
         syncing: _syncInProgress || Boolean(v2Status.syncing),
-        protocolVersion: cryptoStatus.locked ? 1 : Number(localStore.getMeta(`sync_protocol:${v2Status.syncSpaceId}`) || 0),
+        protocolVersion: 2,
         deviceId: localStore.getMeta('device_id'),
         locked: cryptoStatus.locked,
         keyId: cryptoStatus.keyId,
@@ -478,27 +503,13 @@ function getStatus() {
 async function refreshStatus() {
     if (!isLoggedIn()) throw new Error('未配置云端服务或未登录');
     const cryptoStatus = require('./sync-crypto').status();
-    let remote;
-    if (cryptoStatus.locked) {
-        const types = await fetchAllRemoteData() || {};
-        const overview = {};
-        for (const type of ['ai_config', 'ssh_profiles', 'ssh_history', 'dns_accounts']) {
-            const entry = types[type];
-            let count = 0;
-            try {
-                const value = typeof entry?.data === 'string' ? JSON.parse(entry.data) : entry?.data;
-                count = Array.isArray(value) ? value.length : value && Object.keys(value).length ? 1 : 0;
-            } catch { count = entry?.data ? 1 : 0; }
-            overview[type] = { count, updatedAt: Number(entry?.updatedAt || 0) };
-        }
-        remote = { protocolVersion: 1, overview };
-    } else remote = await require('./cloud-sync-v2').remoteStatus();
-    return { ...getStatus(), remote };
+    const remote = cryptoStatus.locked ? null : await require('./cloud-sync-v2').remoteStatus();
+    return { ...getStatus(), remote, overview: getDataOverview(), syncAudits: listSyncAudits(50) };
 }
 
 async function forcePullAll() {
     if (!isLoggedIn()) throw new Error('未配置云端服务或未登录');
-    if (require('./sync-crypto').status().locked) throw new Error('强制同步仅支持已解锁的 v2 加密同步空间');
+    if (require('./sync-crypto').status().locked) throw new Error('请先创建或导入恢复密钥');
     const result = await require('./cloud-sync-v2').forcePull();
     saveCloudConfig({ ...loadCloudConfig(), lastSyncAt: Date.now() });
     return result;
@@ -555,6 +566,7 @@ module.exports = {
     saveCloudConfig,
     getCloudConfig,
     reloadConfig,
+    refreshAccessToken,
     isLoggedIn,
     login,
     register,
@@ -579,6 +591,9 @@ module.exports = {
     approveUser,
     getServerSettings,
     updateServerSettings,
+    getDataOverview,
+    recordSyncAudit,
+    listSyncAudits,
     totpSetup,
     totpEnable,
     totpDisable,

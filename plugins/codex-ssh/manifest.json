@@ -1,0 +1,12 @@
+{
+  "id": "codex-ssh",
+  "name": "Codex 助手",
+  "version": "2.0.0",
+  "description": "让本机 Codex CLI 通过 ran-pak 当前 SSH 会话管理服务器",
+  "icon": "svg:<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M12 3a4 4 0 014 4v1a4 4 0 014 4v2a4 4 0 01-4 4h-1l-3 3-3-3H8a4 4 0 01-4-4v-2a4 4 0 014-4V7a4 4 0 014-4z'/><path d='M9 11h.01M15 11h.01M9 15h6'/></svg>",
+  "author": "ran-pak",
+  "minAppVersion": "1.0.0",
+  "entry": "component.js",
+  "style": "style.css",
+  "capabilities": []
+}

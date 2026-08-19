@@ -16,6 +16,7 @@ const DISK_MIME = {
     tif: "image/tiff",
     svg: "image/svg+xml",
 };
+const METADATA_CLEAN_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".gif"]);
 
 function unsupportedMessage(format) {
     return `${format} 格式当前运行环境不支持`;
@@ -336,6 +337,103 @@ async function batchProcessUploads(files, request) {
     };
 }
 
+async function reserveOutputFile(outputDir, sourcePath) {
+    const parsed = path.parse(sourcePath);
+    for (let index = 0; ; index += 1) {
+        const number = index ? ` (${index})` : "";
+        const outputPath = path.join(outputDir, `${parsed.name}-cleaned${number}${parsed.ext.toLowerCase()}`);
+        try {
+            const handle = await fs.open(outputPath, "wx");
+            return { handle, outputPath };
+        } catch (error) {
+            if (error.code !== "EEXIST") throw error;
+        }
+    }
+}
+
+async function encodeMetadataCleanOutput(buffer, extension, keepIccProfile = false) {
+    const ext = extension.toLowerCase();
+    let image = sharp(buffer, {
+        animated: ext === ".gif",
+        failOn: "none",
+    }).autoOrient();
+
+    if (keepIccProfile) image = image.keepIccProfile();
+
+    if (ext === ".jpg" || ext === ".jpeg") {
+        image = image.jpeg({ quality: 100, chromaSubsampling: "4:4:4" });
+    } else if (ext === ".png") {
+        image = image.png({ compressionLevel: 9 });
+    } else if (ext === ".webp") {
+        image = image.webp({ quality: 100 });
+    } else if (ext === ".tif" || ext === ".tiff") {
+        image = image.tiff({ quality: 100 });
+    } else if (ext === ".gif") {
+        image = image.gif();
+    } else {
+        throw new Error(`不支持清理 ${ext || "未知"} 格式的元信息`);
+    }
+
+    return await image.toBuffer();
+}
+
+async function cleanMetadataBatch(request = {}) {
+    const filePaths = Array.isArray(request.file_paths) ? request.file_paths.slice(0, 200) : [];
+    const outputDir = String(request.output_dir || "").trim();
+    if (!outputDir) throw new Error("请选择输出目录");
+
+    const results = [];
+    for (const sourceValue of filePaths) {
+        const source = String(sourceValue || "");
+        const item = {
+            source,
+            success: false,
+            output: "",
+            original_size: 0,
+            output_size: 0,
+        };
+        let reservation = null;
+        try {
+            const outputStat = await fs.stat(outputDir);
+            if (!outputStat.isDirectory()) throw new Error("输出路径不是目录");
+
+            const extension = path.extname(source).toLowerCase();
+            if (!METADATA_CLEAN_EXTS.has(extension)) {
+                throw new Error(`不支持清理 ${extension ? extension.slice(1).toUpperCase() : "未知"} 格式的元信息`);
+            }
+
+            const sourceStat = await fs.stat(source);
+            if (!sourceStat.isFile()) throw new Error("源路径不是文件");
+            item.original_size = sourceStat.size;
+
+            const buffer = await fs.readFile(source);
+            const output = await encodeMetadataCleanOutput(buffer, extension, Boolean(request.keep_icc_profile));
+            reservation = await reserveOutputFile(outputDir, source);
+            const outputPath = reservation.outputPath;
+            await reservation.handle.writeFile(output);
+            await reservation.handle.close();
+            reservation = null;
+
+            item.success = true;
+            item.output = outputPath;
+            item.output_size = output.length;
+        } catch (error) {
+            if (reservation?.handle) await reservation.handle.close().catch(() => {});
+            if (reservation?.outputPath) await fs.rm(reservation.outputPath, { force: true }).catch(() => {});
+            item.error = error.message;
+        }
+        results.push(item);
+    }
+
+    const success = results.filter((item) => item.success).length;
+    return {
+        total: results.length,
+        success,
+        failed: results.length - success,
+        results,
+    };
+}
+
 async function listStickers() {
     const entries = await fs.readdir(STICKER_DIR, { withFileTypes: true }).catch(() => []);
     return entries
@@ -353,6 +451,8 @@ module.exports = {
     processWorkflow,
     batchProcess,
     batchProcessUploads,
+    cleanMetadataBatch,
+    encodeMetadataCleanOutput,
     listStickers,
     getUploadedImagePath,
     mimeForFormat,

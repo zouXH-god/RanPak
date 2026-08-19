@@ -240,7 +240,7 @@
         <div v-if="cloudLoggedIn" class="mb-4 rounded-md bg-slate-50 p-3 text-sm text-gray-600">
           <div>已登录为：{{ cloudStatus.username }}（{{ cloudStatus.role === 'admin' ? '管理员' : '普通用户' }}）</div>
           <div v-if="cloudStatus.lastSyncAt">上次同步：{{ formatSyncTime(cloudStatus.lastSyncAt) }}</div>
-          <div>同步协议：v{{ cloudStatus.protocolVersion || 1 }} · 设备 {{ cloudStatus.deviceId || '-' }}</div>
+          <div>端到端加密同步 · 设备 {{ cloudStatus.deviceId || '-' }}</div>
           <div v-if="cloudStatus.locked" class="mt-1 text-amber-600">端到端加密尚未解锁</div>
           <div v-else class="mt-1 text-emerald-600">端到端加密已解锁 · 待上传 {{ cloudStatus.pendingCount || 0 }} · 冲突 {{ cloudStatus.conflictCount || 0 }}</div>
         </div>
@@ -806,7 +806,7 @@ async function syncNow() {
   cloudSyncing.value = false
   if (res?.ok) {
     const summary = res.data?.summary || {}
-    ElMessage.success(summary.protocolVersion === 2 ? `同步完成：上传 ${summary.pushed || 0} 项，应用 ${summary.applied || 0} 项` : `同步完成：拉取更新 ${summary.pulled?.length || 0} 项`)
+    ElMessage.success(`同步完成：上传 ${summary.pushed || 0} 项，应用 ${summary.applied || 0} 项`)
     await loadCloudStatus()
   } else {
     ElMessage.error(res?.error || '同步失败')

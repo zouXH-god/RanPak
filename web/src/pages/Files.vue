@@ -186,10 +186,10 @@ const batchRenameVisible = ref(false);
 function openBatchRename() {
     batchRenameVisible.value = true;
 }
-function closeBatchRename(send) {
+function closeBatchRename(renamed) {
     batchRenameVisible.value = false;
-    if (send) {
-        ElMessage.success("批量重命名请求已发送");
+    if (Number(renamed) > 0) {
+        ElMessage.success(`已成功重命名 ${renamed} 个项目`);
         refreshActive();
     }
 }

@@ -52,7 +52,7 @@ const generatePreview = () => {
         if (match) {
           let newName = renameTemplate.value;
           for (let i = 1; i < match.length; i++) {
-            newName = newName.replace(new RegExp(`\\\\${i}`, "g"), match[i]);
+            newName = newName.split(`\\${i}`).join(match[i] ?? "");
           }
           newName = newName.replace(/\$i/g, seq++);
           renamePreview.value.push({ old: file.name, new: newName });
@@ -70,13 +70,16 @@ const canConfirmRename = computed(() => renamePreview.value.length > 0);
 /** 确认执行批量重命名 */
 const confirmBatchRename = async () => {
   try {
-    await renameFile(
+    const result = await renameFile(
         props.currentPath,
         renameRegex.value,
         renameTemplate.value,
-        onlyFile.value
+        onlyFile.value,
+        files.value.map((file) => file.name)
     );
-    props.close(true);
+    const renamed = Number(result?.data ?? result ?? 0);
+    if (!renamed) { ElMessage.warning("没有文件被重命名，请检查规则或目标文件是否已存在"); return; }
+    props.close(renamed);
   } catch (e) {
     ElMessage.error("重命名失败: " + e.message);
   }

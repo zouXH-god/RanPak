@@ -29,6 +29,7 @@ const Settings = () => import('../pages/Settings.vue')
 const ImageEditor = () => import('../pages/ImageEditor.vue')
 const ImageCompress = () => import('../pages/ImageCompress.vue')
 const ImageConvert = () => import('../pages/ImageConvert.vue')
+const ImageMetadataClean = () => import('../pages/ImageMetadataClean.vue')
 const TextToImage = () => import('../pages/TextToImage.vue')
 const BadgePrint = () => import('../pages/BadgePrint.vue')
 const PerlerBeads = () => import('../pages/PerlerBeads.vue')
@@ -48,6 +49,8 @@ const MemeMaker = () => import('../pages/MemeMaker.vue')
 const ImageViewerWindow = () => import('../pages/ImageViewerWindow.vue')
 const CloudManagement = () => import('../pages/CloudManagement.vue')
 const NovelReader = () => import('../pages/NovelReader.vue')
+const SftpFileEditorWindow = () => import('../pages/SftpFileEditorWindow.vue')
+const CollectionTerminalWindow = () => import('../pages/CollectionTerminalWindow.vue')
 
 export default createRouter({
   history: createWebHistory(),
@@ -59,7 +62,7 @@ export default createRouter({
     { path: '/json-editor', name: 'jsonEditor', component: JsonEditor, meta: { title: 'JSON 编辑器' } },
     { path: '/base-string-convert', name: 'baseStringConvert', component: BaseStringConvert, meta: { title: 'Base 字符串转换' } },
     { path: '/http-request', name: 'httpRequestTool', component: HttpRequestTool, meta: { title: 'HTTP 请求工具' } },
-    { path: '/ssh-tool', name: 'sshTool', component: SshTool, meta: { title: 'SSH 工具' } },
+    { path: '/ssh-tool', name: 'sshTool', component: SshTool, meta: { title: 'SSH 工具', keepAlive: true } },
     { path: '/random-string', name: 'randomStringTool', component: RandomStringTool, meta: { title: '随机字符串生成' } },
     { path: '/ssl-certificate', name: 'sslCertificateTool', component: SslCertificateTool, meta: { title: 'SSL 证书查询' } },
     { path: '/uuid-tool', name: 'uuidTool', component: UuidTool, meta: { title: 'UUID 生成' } },
@@ -77,6 +80,7 @@ export default createRouter({
     { path: '/image-editor', name: 'imageEditor', component: ImageEditor, meta: { title: '图片编辑' } },
     { path: '/image-compress', name: 'imageCompress', component: ImageCompress, meta: { title: '图片压缩' } },
     { path: '/image-convert', name: 'imageConvert', component: ImageConvert, meta: { title: '图片格式转换' } },
+    { path: '/image-metadata-clean', name: 'imageMetadataClean', component: ImageMetadataClean, meta: { title: '图片元信息清理' } },
     { path: '/text-to-image', name: 'textToImage', component: TextToImage, meta: { title: '文本转图片' } },
     { path: '/badge-print', name: 'badgePrint', component: BadgePrint, meta: { title: '吧唧打印' } },
     { path: '/perler-beads', name: 'perlerBeads', component: PerlerBeads, meta: { title: '拼豆工具' } },
@@ -103,6 +107,8 @@ export default createRouter({
     { path: '/task-flow', name: 'taskFlow', component: TaskFlow, meta: { title: '任务流助手' } },
     { path: '/task-flow-overlay', name: 'taskFlowOverlay', component: TaskFlowOverlay, meta: { title: '任务流', overlay: true } },
     { path: '/image-viewer', name: 'imageViewer', component: ImageViewerWindow, meta: { title: '图片查看', overlay: true } },
+    { path: '/sftp-file-editor', name: 'sftpFileEditor', component: SftpFileEditorWindow, meta: { title: 'SFTP 文件编辑器', overlay: true } },
+    { path: '/collection-terminal', name: 'collectionTerminal', component: CollectionTerminalWindow, meta: { title: '集合终端', overlay: true } },
     { path: '/clicker', name: 'clicker', component: Clicker, meta: { title: '模拟点击' } },
     { path: '/standups', name: 'standups', component: Standups, meta: { title: 'Standups' } },
     { path: '/calendar', name: 'calendar', component: Calendar, meta: { title: 'My Calendar' } },

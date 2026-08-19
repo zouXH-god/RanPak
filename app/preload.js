@@ -119,11 +119,36 @@ contextBridge.exposeInMainWorld('electronAPI', {
         listPresetCommands: () => ipcRenderer.invoke('ssh:list-preset-commands'),
         savePresetCommand: (payload) => ipcRenderer.invoke('ssh:save-preset-command', payload),
         deletePresetCommand: (id) => ipcRenderer.invoke('ssh:delete-preset-command', id),
+        importPresetCommandsFromFile: () => ipcRenderer.invoke('ssh:import-preset-commands-file'),
+        exportPresetCommandsToFile: () => ipcRenderer.invoke('ssh:export-preset-commands-file'),
         serverStats: (profileId) => ipcRenderer.invoke('ssh:server-stats', profileId),
         killProcess: (profileId, pid) => ipcRenderer.invoke('ssh:kill-process', profileId, pid),
         exec: (profileId, command) => ipcRenderer.invoke('ssh:exec', profileId, command),
+        copyPassword: (profileId) => ipcRenderer.invoke('ssh:copy-password', profileId),
+        resolveProfileHost: (profileId) => ipcRenderer.invoke('ssh:resolve-profile-host', profileId),
         downloadDir: (payload) => ipcRenderer.invoke('ssh:download-dir', payload),
         readRemoteFile: (payload) => ipcRenderer.invoke('ssh:read-remote-file', payload),
+        inspectRemoteFile: (payload) => ipcRenderer.invoke('ssh:inspect-remote-file', payload),
+        openFileEditor: (payload) => ipcRenderer.invoke('ssh:sftp-editor-open', payload),
+        getFileEditorPayload: () => ipcRenderer.invoke('ssh:sftp-editor-payload'),
+        activateFileEditorTab: (key) => ipcRenderer.invoke('ssh:sftp-editor-activate', key),
+        closeFileEditorTab: (key) => ipcRenderer.invoke('ssh:sftp-editor-close-tab', key),
+        beginFileEditorDrag: (payload) => ipcRenderer.invoke('ssh:sftp-editor-drag-begin', payload),
+        acceptFileEditorDrag: (token) => ipcRenderer.invoke('ssh:sftp-editor-drag-accept', token),
+        endFileEditorDrag: (token) => ipcRenderer.invoke('ssh:sftp-editor-drag-end', token),
+        onFileEditorWorkspace: (callback) => {
+            const listener = (_event, payload) => callback(payload)
+            ipcRenderer.on('ssh:sftp-editor-workspace', listener)
+            return () => ipcRenderer.removeListener('ssh:sftp-editor-workspace', listener)
+        },
+        addToCollectionTerminal: (payload) => ipcRenderer.invoke('ssh:collection-add', payload),
+        listCollectionTerminals: () => ipcRenderer.invoke('ssh:collection-list'),
+        removeCollectionTerminal: (key) => ipcRenderer.invoke('ssh:collection-remove', key),
+        onCollectionTerminals: (callback) => {
+            const listener = (_event, payload) => callback(payload)
+            ipcRenderer.on('ssh:collection-terminals', listener)
+            return () => ipcRenderer.removeListener('ssh:collection-terminals', listener)
+        },
         writeRemoteFile: (payload) => ipcRenderer.invoke('ssh:write-remote-file', payload),
         connect: (id) => ipcRenderer.invoke('ssh:connect', id),
         disconnect: (id) => ipcRenderer.invoke('ssh:disconnect', id),
@@ -154,6 +179,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
             ipcRenderer.on('ssh:transfer-progress', listener)
             return () => ipcRenderer.removeListener('ssh:transfer-progress', listener)
         },
+    },
+    localCodex: {
+        status: () => ipcRenderer.invoke('ssh-plugins:codex-status'),
+        install: () => ipcRenderer.invoke('ssh-plugins:codex-install'),
+        connectionStatus: (profileId) => ipcRenderer.invoke('ssh-plugins:codex-connection-status', profileId),
+        start: (payload) => ipcRenderer.invoke('ssh-plugins:codex-start', payload),
     },
     sshPlugins: {
         list: () => ipcRenderer.invoke('ssh-plugins:list'),

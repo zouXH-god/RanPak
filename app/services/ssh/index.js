@@ -66,7 +66,10 @@ function isIpAddress(host) {
 /** 异步解析域名为 IP 地址，失败返回空字符串 */
 async function resolveDomainIp(host) {
     try {
-        const { address } = await dns.promises.lookup(host);
+        const lookup = dns.promises.lookup(host);
+        const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 1500));
+        const result = await Promise.race([lookup, timeout]);
+        const address = result?.address;
         return address || "";
     } catch {
         return "";
@@ -102,6 +105,19 @@ function parseHeaders(rows) {
         headers[key] = String(row?.value ?? "");
     }
     return headers;
+}
+
+function isProbablyBinary(buffer) {
+    if (!buffer?.length) return false;
+    if (buffer.includes(0)) return true;
+    const text = buffer.toString("utf-8");
+    // 抽样可能刚好截断最后一个 UTF-8 多字节字符，忽略末尾单个替换符以免误判。
+    if (text.replace(/\uFFFD$/, "").includes("\uFFFD")) return true;
+    let controlBytes = 0;
+    for (const byte of buffer) {
+        if (byte < 32 && ![8, 9, 10, 12, 13].includes(byte)) controlBytes += 1;
+    }
+    return controlBytes / buffer.length > 0.08;
 }
 
 function extractImportRows(payload) {
@@ -312,6 +328,7 @@ class SshRuntime {
             updatedAt: profile.updatedAt,
             status: session?.status || "disconnected",
             error: session?.error || "",
+            connectedAt: session?.connectedAt || "",
         };
     }
 
@@ -357,19 +374,37 @@ class SshRuntime {
         return nextFolder;
     }
 
-    deleteFolder(id) {
-        const folderId = cleanText(id);
+    async deleteFolder(input) {
+        const payload = input && typeof input === "object" ? input : { id: input };
+        const folderId = cleanText(payload.id);
         if (!folderId) throw new Error("文件夹 ID 不能为空");
         const store = this.readStore();
-        if ((store.folders || []).some((folder) => folder.parentId === folderId)) {
-            throw new Error("文件夹中存在子文件夹，不能删除");
+        const folders = Array.isArray(store.folders) ? store.folders : [];
+        const profiles = Array.isArray(store.profiles) ? store.profiles : [];
+        if (!folders.some((folder) => folder.id === folderId)) throw new Error("文件夹不存在");
+
+        const folderIds = new Set([folderId]);
+        let changed = true;
+        while (changed) {
+            changed = false;
+            for (const folder of folders) {
+                if (folderIds.has(folder.parentId) && !folderIds.has(folder.id)) {
+                    folderIds.add(folder.id);
+                    changed = true;
+                }
+            }
         }
-        if ((store.profiles || []).some((profile) => profile.folderId === folderId)) {
-            throw new Error("文件夹中存在连接，不能删除");
+        const affectedProfiles = profiles.filter((profile) => folderIds.has(profile.folderId));
+        const nonEmpty = folderIds.size > 1 || affectedProfiles.length > 0;
+        if (nonEmpty && !payload.recursive) {
+            throw new Error("文件夹非空，需要确认递归删除");
         }
+
+        await Promise.all(affectedProfiles.map((profile) => this.disconnect(profile.id)));
         this.writeStore({
             ...store,
-            folders: (store.folders || []).filter((folder) => folder.id !== folderId),
+            folders: folders.filter((folder) => !folderIds.has(folder.id)),
+            profiles: profiles.filter((profile) => !folderIds.has(profile.folderId)),
         });
         return this.listFolders();
     }
@@ -492,8 +527,6 @@ class SshRuntime {
             const ip = await resolveDomainIp(normalized.host);
             if (ip) normalized.remark = updateRemarkWithIp(normalized.remark, ip);
         }
-        const duplicated = profiles.find((item) => item.name === normalized.name && item.id !== normalized.id);
-        if (duplicated) throw new Error("连接名称已存在");
         const index = profiles.findIndex((item) => item.id === normalized.id);
         if (index >= 0) profiles.splice(index, 1, normalized);
         else profiles.push(normalized);
@@ -915,11 +948,11 @@ class SshRuntime {
 
             session.client = finalClient;
 
-            finalClient.on("close", () => this.markDisconnected(id));
-            finalClient.on("end", () => this.markDisconnected(id));
+            finalClient.on("close", () => this.markDisconnected(id, session));
+            finalClient.on("end", () => this.markDisconnected(id, session));
             finalClient.on("error", (error) => {
                 const current = this.sessions.get(id);
-                if (current) {
+                if (current === session) {
                     current.error = error?.message || "SSH 连接错误";
                     current.status = "error";
                 }
@@ -956,9 +989,9 @@ class SshRuntime {
         return true;
     }
 
-    markDisconnected(id) {
+    markDisconnected(id, expectedSession = null) {
         const session = this.sessions.get(id);
-        if (!session) return;
+        if (!session || (expectedSession && session !== expectedSession)) return;
         session.status = "disconnected";
         session.sftp = null;
         session.shells?.clear?.();
@@ -991,7 +1024,11 @@ class SshRuntime {
 
     async startShell(payload = {}) {
         const profileId = cleanText(payload.profileId);
-        const session = this.getSession(profileId);
+        let session = this.sessions.get(profileId);
+        if (!session || session.status !== "connected") {
+            await this.connect(profileId);
+            session = this.getSession(profileId);
+        }
         const requestedShellId = cleanText(payload.shellId);
         if (requestedShellId) {
             const existing = session.shells.get(requestedShellId);
@@ -1102,15 +1139,70 @@ class SshRuntime {
         const remotePath = cleanText(payload.remotePath);
         const transferId = cleanText(payload.transferId);
         if (!localPath || !remotePath) throw new Error("上传路径不能为空");
-        const fileSize = fs.statSync(localPath).size;
+        const localAttrs = await fs.promises.stat(localPath);
         const sftp = await this.getSftp(payload.profileId);
-        const stepCallback = transferId ? (transferred, chunk, total) => {
-            this.onTransferProgress({ transferId, transferred, total: total || fileSize });
-        } : undefined;
-        await new Promise((resolve, reject) => {
-            sftp.fastPut(localPath, remotePath, { step: stepCallback }, (error) => error ? reject(error) : resolve());
+        const fastPut = (source, target, options = {}) => new Promise((resolve, reject) => {
+            sftp.fastPut(source, target, options, (error) => error ? reject(error) : resolve());
         });
-        return { remotePath, fileSize };
+        if (!localAttrs.isDirectory()) {
+            const fileSize = localAttrs.size;
+            const stepCallback = transferId ? (transferred, _chunk, total) => {
+                this.onTransferProgress({ transferId, transferred, total: total || fileSize });
+            } : undefined;
+            await fastPut(localPath, remotePath, { step: stepCallback });
+            return { remotePath, fileSize, isDirectory: false };
+        }
+
+        const directories = [""];
+        const files = [];
+        const scanDirectory = async (directory, relativeDirectory = "") => {
+            const entries = await fs.promises.readdir(directory, { withFileTypes: true });
+            for (const entry of entries) {
+                // Avoid following directory symlinks, which can escape the selected tree or create cycles.
+                if (entry.isSymbolicLink()) continue;
+                const source = path.join(directory, entry.name);
+                const relativePath = path.join(relativeDirectory, entry.name);
+                if (entry.isDirectory()) {
+                    directories.push(relativePath);
+                    await scanDirectory(source, relativePath);
+                } else if (entry.isFile()) {
+                    const attrs = await fs.promises.stat(source);
+                    files.push({ source, relativePath, size: attrs.size });
+                }
+            }
+        };
+        await scanDirectory(localPath);
+        const fileSize = files.reduce((total, file) => total + file.size, 0);
+        const ensureRemoteDirectory = async (target) => {
+            const exists = await new Promise((resolve) => {
+                sftp.stat(target, (error, attrs) => resolve(!error && Boolean(attrs?.isDirectory?.())));
+            });
+            if (exists) return;
+            await new Promise((resolve, reject) => {
+                sftp.mkdir(target, (error) => error ? reject(error) : resolve());
+            });
+        };
+
+        for (const relativeDirectory of directories) {
+            const target = relativeDirectory
+                ? path.posix.join(remotePath, ...relativeDirectory.split(path.sep))
+                : remotePath;
+            await ensureRemoteDirectory(target);
+        }
+
+        let completedBytes = 0;
+        for (const file of files) {
+            const target = path.posix.join(remotePath, ...file.relativePath.split(path.sep));
+            const stepCallback = transferId ? (transferred) => {
+                this.onTransferProgress({ transferId, transferred: completedBytes + transferred, total: fileSize });
+            } : undefined;
+            await fastPut(file.source, target, { step: stepCallback });
+            completedBytes += file.size;
+        }
+        if (transferId && files.length === 0) {
+            this.onTransferProgress({ transferId, transferred: 0, total: 0 });
+        }
+        return { remotePath, fileSize, isDirectory: true, fileCount: files.length, directoryCount: directories.length };
     }
 
     async download(payload = {}) {
@@ -1171,6 +1263,10 @@ class SshRuntime {
             disk: "df -B1 -x tmpfs -x devtmpfs -x squashfs 2>/dev/null | tail -n+2",
             netTraffic: "cat /proc/net/dev 2>/dev/null | tail -n+3",
             topProcesses: "ps aux --sort=-%cpu 2>/dev/null | head -51",
+            listeningPorts: "command -v ss >/dev/null 2>&1 && ss -H -lntup 2>/dev/null || true",
+            processOwners: "ps -eo pid=,user=,comm= 2>/dev/null",
+            nethogsAvailable: "command -v nethogs >/dev/null 2>&1 && echo 1 || echo 0",
+            processBandwidth: "command -v nethogs >/dev/null 2>&1 && timeout 3 nethogs -t -c 2 -d 1 2>/dev/null || true",
             gpu: "nvidia-smi --query-gpu=index,name,utilization.gpu,utilization.memory,memory.total,memory.used,memory.free,temperature.gpu,power.draw,power.limit,fan.speed,driver_version --format=csv,noheader,nounits 2>/dev/null",
             blockDevices: "lsblk -b -o NAME,TYPE,SIZE,MODEL,SERIAL,ROTA,MOUNTPOINT,FSTYPE -P 2>/dev/null",
             diskIo: "cat /proc/diskstats 2>/dev/null",
@@ -1273,6 +1369,26 @@ class SshRuntime {
         return { remotePath, content: Buffer.concat(chunks).toString("utf-8"), size: attrs.size };
     }
 
+    async inspectRemoteFile(payload = {}) {
+        const remotePath = cleanText(payload.remotePath);
+        if (!remotePath) throw new Error("远程路径不能为空");
+        const sftp = await this.getSftp(payload.profileId);
+        const attrs = await new Promise((resolve, reject) => {
+            sftp.stat(remotePath, (error, stat) => error ? reject(error) : resolve(stat));
+        });
+        if (attrs.isDirectory()) throw new Error("不能编辑目录");
+        const sampleSize = Math.min(Number(attrs.size || 0), 8192);
+        if (!sampleSize) return { remotePath, size: attrs.size || 0, binary: false };
+        const chunks = [];
+        const stream = sftp.createReadStream(remotePath, { start: 0, end: sampleSize - 1 });
+        await new Promise((resolve, reject) => {
+            stream.on("data", (chunk) => chunks.push(chunk));
+            stream.on("end", resolve);
+            stream.on("error", reject);
+        });
+        return { remotePath, size: attrs.size || 0, binary: isProbablyBinary(Buffer.concat(chunks)) };
+    }
+
     async writeRemoteFile(payload = {}) {
         const remotePath = cleanText(payload.remotePath);
         const content = payload.content ?? "";
@@ -1313,14 +1429,44 @@ class SshRuntime {
         const remotePath = cleanText(payload.remotePath);
         if (!remotePath) throw new Error("删除路径不能为空");
         const sftp = await this.getSftp(payload.profileId);
-        const attrs = await new Promise((resolve, reject) => {
-            sftp.stat(remotePath, (error, stat) => error ? reject(error) : resolve(stat));
-        });
-        await new Promise((resolve, reject) => {
+        const callSftp = (method, ...args) => new Promise((resolve, reject) => {
             const callback = (error) => error ? reject(error) : resolve();
-            if (attrs.isDirectory()) sftp.rmdir(remotePath, callback);
-            else sftp.unlink(remotePath, callback);
+            sftp[method](...args, callback);
         });
+
+        // lstat prevents a symlink to a directory from being followed during recursive deletion.
+        const getAttrs = (target) => new Promise((resolve, reject) => {
+            sftp.lstat(target, (error, stat) => error ? reject(error) : resolve(stat));
+        });
+        const attrs = await getAttrs(remotePath);
+        if (!attrs.isDirectory()) {
+            await callSftp("unlink", remotePath);
+            return { remotePath };
+        }
+
+        if (!payload.recursive) {
+            await callSftp("rmdir", remotePath);
+            return { remotePath };
+        }
+
+        const normalizedPath = path.posix.normalize(remotePath.replace(/\\/g, "/"));
+        if (normalizedPath === "/" || normalizedPath === "." || normalizedPath === "..") {
+            throw new Error("拒绝递归删除远程根目录");
+        }
+        const removeDirectory = async (directory) => {
+            const entries = await new Promise((resolve, reject) => {
+                sftp.readdir(directory, (error, list) => error ? reject(error) : resolve(list || []));
+            });
+            for (const entry of entries) {
+                if (!entry?.filename || entry.filename === "." || entry.filename === "..") continue;
+                const childPath = path.posix.join(directory, entry.filename);
+                const childAttrs = await getAttrs(childPath);
+                if (childAttrs.isDirectory()) await removeDirectory(childPath);
+                else await callSftp("unlink", childPath);
+            }
+            await callSftp("rmdir", directory);
+        };
+        await removeDirectory(remotePath);
         return { remotePath };
     }
 
@@ -1611,6 +1757,111 @@ class SshRuntime {
             if (hasChildren) throw new Error("指令组下有子项，请先删除子项");
         }
         this.writeStore({ ...store, presetCommands: commands.filter((c) => c.id !== cmdId) });
+    }
+
+    /** 导出为带 items 子节点的 JSON 结构，便于人工维护并完整保留指令组层级 */
+    exportPresetCommandsJson() {
+        const commands = this.listPresetCommands();
+        const ids = new Set(commands.map((item) => item.id));
+        const childrenByParent = new Map();
+        for (const item of commands) {
+            const parentId = ids.has(item.parentId) ? item.parentId : "";
+            if (!childrenByParent.has(parentId)) childrenByParent.set(parentId, []);
+            childrenByParent.get(parentId).push(item);
+        }
+        for (const children of childrenByParent.values()) {
+            children.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+        }
+        const visited = new Set();
+        const build = (parentId) => (childrenByParent.get(parentId) || []).flatMap((item) => {
+            if (visited.has(item.id)) return [];
+            visited.add(item.id);
+            const output = {
+                type: item.type === "group" ? "group" : "command",
+                name: item.name,
+            };
+            if (item.remark) output.remark = item.remark;
+            if (output.type === "group") output.items = build(item.id);
+            else {
+                output.command = item.command || "";
+                output.params = (() => { try { return JSON.parse(item.params || "[]"); } catch { return item.params || []; } })();
+            }
+            return [output];
+        });
+        const items = build("");
+        // 异常的循环父级也不应在备份中丢失。
+        for (const item of commands) {
+            if (!visited.has(item.id)) {
+                childrenByParent.set("", [...(childrenByParent.get("") || []), item]);
+                items.push(...build(""));
+            }
+        }
+        return { format: "ran-pak-ssh-preset-commands", version: 1, items };
+    }
+
+    /** 批量追加导入。兼容嵌套 items 结构及原有 parentId 扁平数组。 */
+    importPresetCommandsJson(payload) {
+        const source = typeof payload === "string" ? JSON.parse(payload) : payload;
+        const rows = Array.isArray(source) ? source : (source?.items || source?.presetCommands);
+        if (!Array.isArray(rows)) throw new Error("预设指令 JSON 格式错误：缺少 items 数组");
+
+        const store = this.readStore();
+        const existingIds = new Set((store.presetCommands || []).map((item) => item.id));
+        const idMap = new Map();
+        const imported = [];
+        let sequence = 0;
+        const createId = () => {
+            let id;
+            do { id = `cmd-${Date.now()}-${sequence++}-${Math.random().toString(16).slice(2, 8)}`; } while (existingIds.has(id));
+            existingIds.add(id);
+            return id;
+        };
+        const normalizeParams = (value) => {
+            if (Array.isArray(value)) return JSON.stringify(value.map((item) => cleanText(item)).filter(Boolean));
+            if (!value) return "";
+            if (typeof value === "string") {
+                try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? JSON.stringify(parsed) : value; } catch { return value; }
+            }
+            throw new Error("指令 params 必须是字符串或数组");
+        };
+        const addNested = (items, parentId = "") => {
+            for (const raw of items) {
+                if (!raw || typeof raw !== "object") throw new Error("预设指令条目必须是对象");
+                const type = raw.type === "group" ? "group" : "command";
+                const name = cleanText(raw.name);
+                const command = cleanText(raw.command);
+                if (!name) throw new Error("预设指令名称不能为空");
+                if (type === "command" && !command) throw new Error(`指令「${name}」的 command 不能为空`);
+                if (raw.items != null && !Array.isArray(raw.items)) throw new Error(`指令组「${name}」的 items 必须是数组`);
+                const id = createId();
+                imported.push({ id, type, name, command: type === "command" ? command : "", params: normalizeParams(raw.params), remark: cleanText(raw.remark), parentId, sortOrder: imported.length });
+                if (type === "group" && raw.items?.length) addNested(raw.items, id);
+            }
+        };
+
+        const isFlat = rows.some((item) => item && Object.prototype.hasOwnProperty.call(item, "parentId"));
+        if (isFlat) {
+            for (const raw of rows) {
+                if (!raw?.id) continue;
+                const sourceId = String(raw.id);
+                if (idMap.has(sourceId)) throw new Error(`预设指令 JSON 中存在重复 ID：${sourceId}`);
+                idMap.set(sourceId, createId());
+            }
+            for (const raw of rows) {
+                if (!raw || typeof raw !== "object") throw new Error("预设指令条目必须是对象");
+                const type = raw.type === "group" ? "group" : "command";
+                const name = cleanText(raw.name);
+                const command = cleanText(raw.command);
+                if (!name) throw new Error("预设指令名称不能为空");
+                if (type === "command" && !command) throw new Error(`指令「${name}」的 command 不能为空`);
+                const id = idMap.get(String(raw.id || "")) || createId();
+                imported.push({ id, type, name, command: type === "command" ? command : "", params: normalizeParams(raw.params), remark: cleanText(raw.remark), parentId: idMap.get(String(raw.parentId || "")) || "", sortOrder: imported.length });
+            }
+        } else addNested(rows);
+        if (!imported.length) throw new Error("JSON 中没有可导入的预设指令");
+        store.presetCommands.push(...imported);
+        this.writeStore(store);
+        return { imported: imported.length, commands: store.presetCommands };
     }
 
     exportProfilesForSync() {

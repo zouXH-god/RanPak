@@ -78,7 +78,7 @@ declare global {
                 listProfiles?: () => Promise<any>
                 listFolders?: () => Promise<any>
                 saveFolder?: (payload: any) => Promise<any>
-                deleteFolder?: (id: string) => Promise<any>
+                deleteFolder?: (payload: string | { id: string; recursive?: boolean }) => Promise<any>
                 saveProfile?: (payload: any) => Promise<any>
                 importProfilesFromRemote?: (payload: any) => Promise<any>
                 listRemoteImportSources?: () => Promise<any>
@@ -96,6 +96,8 @@ declare global {
                 serverStats?: (profileId: string) => Promise<any>
                 killProcess?: (profileId: string, pid: number) => Promise<any>
                 exec?: (profileId: string, command: string) => Promise<any>
+                copyPassword?: (profileId: string) => Promise<any>
+                resolveProfileHost?: (profileId: string) => Promise<any>
                 downloadDir?: (payload: any) => Promise<any>
                 readRemoteFile?: (payload: any) => Promise<any>
                 writeRemoteFile?: (payload: any) => Promise<any>

@@ -103,6 +103,17 @@ ctx.exports = {
             主配置: {{ nginxConfPath }}
             <span v-if="parsedIncludes.length"> | include 目录: {{ parsedIncludes.join(', ') }}</span>
           </div>
+          <div class="site-save-dir-row">
+            <span class="site-save-dir-label">新站点默认保存路径</span>
+            <div class="dir-picker">
+              <el-input :model-value="defaultSiteDir || detectedSiteDir" size="small" readonly placeholder="未检测到站点配置目录" class="dir-picker-input">
+                <template #prepend><span>{{ defaultSiteDir ? '已设置' : '自动' }}</span></template>
+              </el-input>
+              <el-button size="small" @click="openDirBrowser('defaultSite')" class="dir-picker-btn">设置</el-button>
+            </div>
+            <el-button v-if="defaultSiteDir" size="small" text type="primary" @click="resetDefaultSiteDir">恢复自动</el-button>
+            <span v-if="!defaultSiteDir && detectedSiteDir" class="site-save-dir-hint">已选择配置文件最多的目录</span>
+          </div>
           <el-table :data="sites" border size="small" max-height="400" v-loading="loadingSites">
             <el-table-column label="配置文件" min-width="220">
               <template #default="{ row }">
@@ -204,6 +215,9 @@ ctx.exports = {
         <el-form label-position="left" label-width="90px" size="small">
           <el-form-item label="文件名">
             <el-input v-model="newSiteFilename" placeholder="如 mysite.conf" />
+          </el-form-item>
+          <el-form-item label="保存到">
+            <code class="new-site-save-path">{{ siteDir() }}</code>
           </el-form-item>
           <el-form-item label="域名">
             <el-input v-model="newSiteDomain" placeholder="如 example.com（多个用空格分隔）" />
@@ -585,6 +599,8 @@ ctx.exports = {
     const certDetailVisible = ref(false)
     const certDetailData = ref({})
     const customSiteDir = ref('')
+    const defaultSiteDir = ref('')
+    const detectedSiteDir = ref('')
     const customSiteDirActive = ref(false)
     const currentSiteDir = ref('')
     const loadingSites = ref(false)
@@ -717,6 +733,17 @@ ctx.exports = {
       }
 
       sites.value = result
+      const dirCounts = new Map()
+      for (const site of result) {
+        if (!site.isMain && site.dir) dirCounts.set(site.dir, (dirCounts.get(site.dir) || 0) + 1)
+      }
+      detectedSiteDir.value = [...dirCounts.entries()].sort((a, b) => {
+        if (b[1] !== a[1]) return b[1] - a[1]
+        const ai = parsedIncludes.value.indexOf(a[0])
+        const bi = parsedIncludes.value.indexOf(b[0])
+        if (ai !== bi) return (ai < 0 ? 9999 : ai) - (bi < 0 ? 9999 : bi)
+        return a[0].localeCompare(b[0])
+      })[0]?.[0] || ''
       loadingSites.value = false
     }
 
@@ -914,10 +941,15 @@ ctx.exports = {
     }
 
     function siteDir() {
-      if (customSiteDir.value.trim()) return customSiteDir.value.trim().replace(/\/+$/, '')
-      if (customSiteDirActive.value && currentSiteDir.value) return currentSiteDir.value
-      if (parsedIncludes.value.length) return parsedIncludes.value[0]
+      if (defaultSiteDir.value.trim()) return defaultSiteDir.value.trim().replace(/\/+$/, '')
+      if (detectedSiteDir.value) return detectedSiteDir.value
       return useConfD.value ? '/etc/nginx/conf.d' : '/etc/nginx/sites-available'
+    }
+
+    async function resetDefaultSiteDir() {
+      defaultSiteDir.value = ''
+      if (remoteConfig) await remoteConfig.set('nginx', 'defaultSiteDir', '')
+      showMessage(detectedSiteDir.value ? '已恢复自动选择: ' + detectedSiteDir.value : '已恢复自动选择', 'success')
     }
 
     let currentEditingRow = null
@@ -1419,7 +1451,11 @@ ctx.exports = {
 
     async function openDirBrowser(target) {
       dirBrowserTarget.value = target
-      const initial = target === 'site' ? (customSiteDir.value || '/etc/nginx') : (certScanDir.value || '/etc')
+      const initial = target === 'site'
+        ? (customSiteDir.value || '/etc/nginx')
+        : target === 'defaultSite'
+          ? (defaultSiteDir.value || detectedSiteDir.value || '/etc/nginx')
+          : (certScanDir.value || '/etc')
       dirBrowserPath.value = initial
       dirBrowserSelected.value = ''
       dirBrowserVisible.value = true
@@ -1468,6 +1504,10 @@ ctx.exports = {
         customSiteDir.value = dir
         if (remoteConfig) await remoteConfig.set('nginx', 'siteDir', dir)
         loadSitesFromDir()
+      } else if (dirBrowserTarget.value === 'defaultSite') {
+        defaultSiteDir.value = dir
+        if (remoteConfig) await remoteConfig.set('nginx', 'defaultSiteDir', dir)
+        showMessage('新站点将默认保存到 ' + dir, 'success')
       } else {
         certScanDir.value = dir
         if (remoteConfig) await remoteConfig.set('nginx', 'certDir', dir)
@@ -1528,9 +1568,12 @@ ctx.exports = {
       remoteConfig = useRemoteConfig(exec)
       await remoteConfig.ensureLoaded()
       const savedSiteDir = remoteConfig.get('nginx', 'siteDir', '')
+      const savedDefaultSiteDir = remoteConfig.get('nginx', 'defaultSiteDir', '')
       const savedCertDir = remoteConfig.get('nginx', 'certDir', '')
-      if (savedSiteDir) customSiteDir.value = savedSiteDir
-      if (savedCertDir) certScanDir.value = savedCertDir
+      customSiteDir.value = savedSiteDir || ''
+      defaultSiteDir.value = savedDefaultSiteDir || savedSiteDir || ''
+      detectedSiteDir.value = ''
+      certScanDir.value = savedCertDir || ''
       const savedCerts = remoteConfig.get('nginx', 'certs', [])
       if (savedCerts.length && !certs.value.length) certs.value = savedCerts
       latestVersion.value = ''
@@ -1572,7 +1615,7 @@ ctx.exports = {
       latestVersion, checkingUpdate, hasUpdate,
       updateVisible, updating, updateLog, updateStatus, updateLogRef,
       certs, loadingCerts, certScanDir, certDetailVisible, certDetailData,
-      customSiteDir, customSiteDirActive, currentSiteDir, loadingSites,
+      customSiteDir, defaultSiteDir, detectedSiteDir, customSiteDirActive, currentSiteDir, loadingSites,
       dirBrowserVisible, dirBrowserPath, dirBrowserItems, dirBrowserLoading,
       dirBrowserSelected, dirBrowserTarget,
       statusLabel, statusTag, installStatusLabel,
@@ -1580,8 +1623,8 @@ ctx.exports = {
       Back, Delete, Document, Folder, Plus, Refresh, Warning,
       startInstall, recheckNginx, refreshAll, doAction, doTestConfig,
       checkLatestVersion, showUpdateConfirm, doUpdate, finishUpdate,
-      loadSitesAuto, loadSites, loadSitesFromDir, resetSiteDir,
-      editSite, newSite, saveSite, doTestAndSave, removeSite,
+      loadSitesAuto, loadSites, loadSitesFromDir, resetSiteDir, resetDefaultSiteDir,
+      editSite, newSite, saveSite, doTestAndSave, removeSite, siteDir,
       addBlock, removeBlock, blockModeLabel, blockModeTag,
       regenerateSiteConfig,
       onLogTypeChange, loadLog, toggleLogAutoRefresh, restartLogTimer,

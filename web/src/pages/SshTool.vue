@@ -9,6 +9,7 @@
             class="connection-tab"
             :class="profile.id === activeConnectionId ? 'is-active' : ''"
             @click="activateConnection(profile.id)"
+            @contextmenu.prevent="openConnectionContextMenu($event, profile)"
           >
             <span class="session-status-dot"></span>
             <span class="truncate font-semibold">{{ profile.name }}</span>
@@ -56,6 +57,7 @@
                 class="terminal-window-tab"
                 :class="terminalTab.id === activeState.activeTerminalId ? 'is-active' : ''"
                 @click="activateTerminal(terminalTab.id)"
+                @contextmenu.prevent.stop="openTerminalContextMenu($event, terminalTab)"
               >
                 <span class="terminal-tab-glyph"></span>
                 <span class="truncate">{{ terminalTab.title }}</span>
@@ -64,22 +66,78 @@
               <el-button class="terminal-add" :icon="Plus" plain size="small" @click="addTerminalTab">新增终端</el-button>
               <div class="flex-1"></div>
               <el-button :icon="Refresh" plain size="small" @click="restartShell">重启 Shell</el-button>
+              <el-button :icon="Setting" plain size="small" :loading="resettingTerminal" @click="resetTerminalDisplay">重置终端</el-button>
               <el-button :icon="Delete" plain size="small" @click="clearTerminal">清屏</el-button>
             </div>
-            <div class="terminal-frame">
-              <div class="terminal-frame-chrome">
-                <span></span><span></span><span></span>
-                <strong>{{ activeProfile.name }}</strong>
+            <div class="terminal-sftp-layout">
+              <div class="terminal-frame">
+                <div class="terminal-frame-chrome">
+                  <span></span><span></span><span></span>
+                  <strong>{{ activeProfile.name }}</strong>
+                </div>
+                <div ref="terminalHost" class="terminal-host"></div>
               </div>
-              <div ref="terminalHost" class="terminal-host"></div>
+              <aside
+                ref="miniSftpRef"
+                class="mini-sftp"
+                :class="{ 'is-drag-over': miniSftpDragOver }"
+                @contextmenu.prevent="openMiniSftpMenu($event, null)"
+                @dragenter.prevent.stop="miniSftpDragOver = true"
+                @dragover.prevent.stop
+                @dragleave.prevent.stop="onMiniSftpDragLeave"
+                @drop.prevent.stop="onMiniSftpDrop"
+              >
+                <div class="mini-sftp-head">
+                  <span class="mini-sftp-title"><el-icon><FolderOpened /></el-icon>SFTP</span>
+                  <div class="mini-sftp-head-actions">
+                    <span v-if="activeState.loadingDir" class="mini-sftp-loading">读取中</span>
+                    <button type="button" title="返回上一级" aria-label="返回上一级" @click.stop="goUp">
+                      <el-icon><Top /></el-icon>
+                    </button>
+                    <button type="button" title="让终端定位到当前目录" aria-label="终端跟随当前目录" @click.stop="followSftpPathInTerminal">
+                      <el-icon><Location /></el-icon>
+                    </button>
+                    <button type="button" title="刷新目录" aria-label="刷新目录" @click.stop="loadRemoteDir()">
+                      <el-icon><Refresh /></el-icon>
+                    </button>
+                    <button type="button" title="新建文件夹" aria-label="新建文件夹" @click.stop="createRemoteDir">
+                      <el-icon><FolderAdd /></el-icon>
+                    </button>
+                    <button type="button" title="新建文件" aria-label="新建文件" @click.stop="createRemoteFile">
+                      <el-icon><DocumentAdd /></el-icon>
+                    </button>
+                  </div>
+                </div>
+                <div class="mini-sftp-path-bar">
+                  <button class="mini-sftp-path" :title="activeState.remotePath || '/'" @dblclick="editMiniSftpPath">{{ activeState.remotePath || '/' }}</button>
+                  <button class="mini-sftp-copy-path" type="button" title="复制当前路径" aria-label="复制当前路径" @click.stop="copyRemotePath">
+                    <el-icon><CopyDocument /></el-icon>
+                  </button>
+                </div>
+                <div class="mini-sftp-files">
+                  <button
+                    v-for="row in sortedRemoteFiles"
+                    :key="row.name"
+                    class="mini-sftp-row"
+                    :class="{ 'is-directory': row.isDirectory }"
+                    :title="row.name"
+                    @click.stop="row.isDirectory && enterDir(row.name)"
+                    @dblclick.stop="!row.isDirectory && openFileEditor(row)"
+                    @contextmenu.prevent.stop="openMiniSftpMenu($event, row)"
+                  >
+                    <el-icon><Folder v-if="row.isDirectory" /><Document v-else /></el-icon>
+                    <span>{{ row.name }}</span>
+                    <small>{{ row.isDirectory ? '目录' : formatBytes(row.size) }}</small>
+                  </button>
+                  <div v-if="!activeState.loadingDir && sortedRemoteFiles.length === 0" class="mini-sftp-empty">目录为空<br><small>右键可新建或上传</small></div>
+                </div>
+                <div v-if="miniSftpDragOver" class="mini-sftp-drop-hint"><el-icon><Upload /></el-icon><span>释放以上传到<br>{{ activeState.remotePath || '/' }}</span></div>
+              </aside>
             </div>
             <!-- 终端工具栏 -->
             <div class="terminal-toolbar">
-              <div class="toolbar-toggle" @click="toolbarExpanded = !toolbarExpanded">
-                <span>{{ toolbarExpanded ? '▼' : '▲' }} 工具栏</span>
-              </div>
-              <div v-show="toolbarExpanded" class="toolbar-body">
-                <el-tabs v-model="toolbarTab" class="toolbar-tabs">
+              <div class="toolbar-body">
+                <el-tabs v-model="toolbarTab" class="toolbar-tabs" @tab-change="onToolbarTabChange">
                   <el-tab-pane label="快捷输入" name="quickInput">
                     <div class="toolbar-section">
                       <el-input v-model="quickInputText" type="textarea" :rows="5" placeholder="粘贴或输入内容，点击发送写入终端..." />
@@ -90,38 +148,92 @@
                     </div>
                   </el-tab-pane>
                   <el-tab-pane label="预设指令" name="preset">
-                    <div class="toolbar-section">
-                      <div class="flex gap-2 mb-2">
-                        <el-button size="small" :icon="Plus" @click="newPresetCommand">新建指令</el-button>
-                        <el-button size="small" :icon="FolderAdd" @click="newPresetGroup">新建指令组</el-button>
+                    <div class="toolbar-section preset-workspace">
+                      <div class="preset-toolbar-head">
+                        <div class="preset-heading">
+                          <span class="preset-heading-icon"><el-icon><Document /></el-icon></span>
+                          <span><strong>指令库</strong><small>{{ presetCommandCount }} 条指令 · {{ presetGroupCount }} 个分组</small></span>
+                        </div>
+                        <div class="preset-head-actions">
+                          <el-button size="small" type="primary" :icon="Plus" @click="newPresetCommand">新建指令</el-button>
+                          <el-button size="small" :icon="FolderAdd" @click="newPresetGroup">新建分组</el-button>
+                          <el-button size="small" :icon="Upload" @click="importPresetCommands">导入</el-button>
+                          <el-button size="small" :icon="Download" :disabled="presetCommands.length === 0" @click="exportPresetCommands">导出</el-button>
+                        </div>
                       </div>
+                      <el-input v-model="presetSearch" class="preset-search" clearable :prefix-icon="Search" placeholder="搜索名称、命令或备注..." />
                       <div class="preset-tree">
-                        <template v-for="node in presetTreeNodes" :key="node.id">
-                          <div class="preset-node" :style="{ paddingLeft: node.depth * 20 + 'px' }">
+                        <template v-for="node in presetVisibleNodes" :key="node.id">
+                          <div
+                            class="preset-node"
+                            :class="[`is-${node.type}`, { 'is-nested': node.depth > 0 }]"
+                            :style="{ '--preset-depth': node.depth }"
+                          >
                             <template v-if="node.type === 'group'">
                               <button class="preset-group-btn" @click="togglePresetGroup(node.id)">
-                                <span>{{ presetExpandedIds.has(node.id) ? '▼' : '▶' }}</span>
-                                <span class="font-semibold">{{ node.name }}</span>
+                                <span class="preset-chevron" :class="{ 'is-open': presetExpandedIds.has(node.id) || presetSearch }"><el-icon><CaretRight /></el-icon></span>
+                                <span class="preset-type-icon group"><el-icon><FolderOpened /></el-icon></span>
+                                <span class="preset-group-copy">
+                                  <strong>{{ node.name }}</strong>
+                                  <small>{{ presetGroupChildCount(node.id) }} 项</small>
+                                </span>
                               </button>
-                              <el-button size="small" text type="primary" @click="editPresetItem(node)">编辑</el-button>
-                              <el-popconfirm title="确认删除指令组？" @confirm="deletePresetItem(node.id)">
-                                <template #reference><el-button size="small" text type="danger">删除</el-button></template>
-                              </el-popconfirm>
+                              <div class="preset-row-actions">
+                                <el-tooltip content="编辑分组" placement="top"><el-button circle text :icon="Edit" @click="editPresetItem(node)" /></el-tooltip>
+                                <el-popconfirm title="确认删除指令组？" @confirm="deletePresetItem(node.id)">
+                                  <template #reference><el-button circle text type="danger" :icon="Delete" /></template>
+                                </el-popconfirm>
+                              </div>
                             </template>
                             <template v-else>
-                              <span class="preset-cmd-name" :title="node.remark || ''">{{ node.name }}</span>
-                              <span class="preset-cmd-text truncate text-xs text-gray-400 ml-2">{{ node.command }}</span>
-                              <div class="flex-1"></div>
-                              <el-button size="small" text type="primary" @click="editPresetItem(node)">编辑</el-button>
-                              <el-button size="small" text type="success" @click="executePresetCommand(node)">执行</el-button>
-                              <el-popconfirm title="确认删除指令？" @confirm="deletePresetItem(node.id)">
-                                <template #reference><el-button size="small" text type="danger">删除</el-button></template>
-                              </el-popconfirm>
+                              <span class="preset-type-icon command"><span>$</span></span>
+                              <div class="preset-command-body">
+                                <div class="preset-command-title">
+                                  <strong>{{ node.name }}</strong>
+                                  <span v-if="parsePresetParams(node.params).length" class="preset-param-count">{{ parsePresetParams(node.params).length }} 个参数</span>
+                                </div>
+                                <code>{{ node.command }}</code>
+                                <small v-if="node.remark">{{ node.remark }}</small>
+                              </div>
+                              <div class="preset-row-actions command-actions">
+                                <el-tooltip content="编辑" placement="top"><el-button circle text :icon="Edit" @click="editPresetItem(node)" /></el-tooltip>
+                                <el-tooltip content="执行指令" placement="top"><el-button circle type="primary" :icon="VideoPlay" @click="executePresetCommand(node)" /></el-tooltip>
+                                <el-popconfirm title="确认删除指令？" @confirm="deletePresetItem(node.id)">
+                                  <template #reference><el-button circle text type="danger" :icon="Delete" /></template>
+                                </el-popconfirm>
+                              </div>
                             </template>
                           </div>
                         </template>
-                        <div v-if="presetTreeNodes.length === 0" class="text-xs text-gray-400 py-3 text-center">暂无预设指令</div>
+                        <div v-if="presetVisibleNodes.length === 0" class="preset-empty">
+                          <span><el-icon><Search /></el-icon></span>
+                          <strong>{{ presetSearch ? '没有匹配的指令' : '指令库还是空的' }}</strong>
+                          <small>{{ presetSearch ? '换个关键词试试' : '新建指令或导入 JSON 指令集' }}</small>
+                        </div>
                       </div>
+                    </div>
+                  </el-tab-pane>
+                  <el-tab-pane label="tmux 会话" name="tmux">
+                    <div class="toolbar-section tmux-workspace">
+                      <div class="tmux-toolbar-head">
+                        <div><strong>tmux 会话</strong><small>在当前服务器上恢复或创建持久终端</small></div>
+                        <div class="flex gap-2">
+                          <el-button size="small" :icon="Refresh" :loading="tmuxLoading" @click="loadTmuxSessions">刷新</el-button>
+                          <el-button size="small" type="primary" :icon="Plus" @click="createTmuxSession">新建会话</el-button>
+                        </div>
+                      </div>
+                      <el-alert v-if="tmuxError" :title="tmuxError" type="warning" :closable="false" show-icon />
+                      <div v-else-if="tmuxSessions.length" class="tmux-session-list">
+                        <div v-for="session in tmuxSessions" :key="session.name" class="tmux-session-row">
+                          <span class="tmux-status-dot" :class="{ 'is-attached': session.attached > 0 }"></span>
+                          <span class="tmux-session-copy">
+                            <strong>{{ session.name }}</strong>
+                            <small>{{ session.windows }} 个窗口 · {{ session.attached ? `${session.attached} 个客户端已连接` : '未连接' }}<template v-if="session.created"> · {{ session.created }}</template></small>
+                          </span>
+                          <el-button size="small" type="primary" plain @click="enterTmuxSession(session.name)">进入会话</el-button>
+                        </div>
+                      </div>
+                      <el-empty v-else :image-size="44" description="暂无 tmux 会话" />
                     </div>
                   </el-tab-pane>
                   <el-tab-pane label="AI 指令" name="aiCmd">
@@ -159,8 +271,8 @@
               </div>
               <div class="mb-4 flex flex-wrap items-center gap-2">
                 <el-button :icon="ArrowLeft" plain @click="goUp">上级</el-button>
-                <el-input v-model="activeState.remotePath" class="min-w-[260px] flex-1" @keyup.enter="loadRemoteDir" />
-                <el-button :icon="Refresh" :loading="activeState.loadingDir" @click="loadRemoteDir">刷新</el-button>
+                <el-input v-model="activeState.remotePath" class="min-w-[260px] flex-1" @keyup.enter="loadRemoteDir()" />
+                <el-button :icon="Refresh" :loading="activeState.loadingDir" @click="loadRemoteDir()">刷新</el-button>
                 <el-button :icon="FolderAdd" @click="createRemoteDir">新建目录</el-button>
                 <el-button :icon="Upload" @click="uploadFile">上传</el-button>
                 <div class="sftp-sort-bar">
@@ -226,7 +338,7 @@
               <template v-else>
                 <div class="monitor-grid">
                   <!-- 系统信息 -->
-                  <div class="monitor-card">
+                  <div class="monitor-card monitor-summary-card">
                     <h3 class="monitor-card-title">系统信息</h3>
                     <div class="monitor-kv">
                       <span>主机名</span><strong>{{ monitorParsed.hostname }}</strong>
@@ -246,7 +358,7 @@
                   </div>
 
                   <!-- CPU & 负载 -->
-                  <div class="monitor-card">
+                  <div class="monitor-card monitor-summary-card">
                     <h3 class="monitor-card-title">CPU & 负载</h3>
                     <div class="monitor-kv">
                       <span>CPU</span><strong>{{ monitorParsed.cpuModel }} ({{ monitorParsed.cpuCount }} 核)</strong>
@@ -266,7 +378,7 @@
                   </div>
 
                   <!-- 内存 -->
-                  <div class="monitor-card">
+                  <div class="monitor-card monitor-summary-card">
                     <h3 class="monitor-card-title">内存</h3>
                     <div class="monitor-kv">
                       <span>总内存</span><strong>{{ formatBytes(monitorParsed.memTotal) }}</strong>
@@ -284,7 +396,7 @@
                   </div>
 
                   <!-- 网络流量 -->
-                  <div class="monitor-card">
+                  <div class="monitor-card monitor-summary-card">
                     <h3 class="monitor-card-title">网络流量</h3>
                     <div v-for="iface in monitorParsed.netInterfaces" :key="iface.name" class="monitor-kv">
                       <span>{{ iface.name }}</span>
@@ -295,7 +407,7 @@
 
                   <!-- GPU -->
                   <template v-if="monitorParsed.gpus.length">
-                    <div v-for="gpu in monitorParsed.gpus" :key="gpu.index" class="monitor-card">
+                    <div v-for="gpu in monitorParsed.gpus" :key="gpu.index" class="monitor-card monitor-summary-card">
                       <h3 class="monitor-card-title">GPU {{ gpu.index }} — {{ gpu.name }}</h3>
                       <div v-if="gpu.driverVersion" class="text-[11px] text-gray-400 -mt-1 mb-2">Driver {{ gpu.driverVersion }}</div>
                       <div class="monitor-kv">
@@ -320,10 +432,10 @@
                 </div>
 
                 <!-- 实时带宽 -->
-                <div class="monitor-card mt-3">
+                <div class="monitor-card bandwidth-card mt-3">
                   <div class="flex items-center gap-2 mb-2">
                     <h3 class="monitor-card-title mb-0">实时带宽</h3>
-                    <el-select v-model="bandwidthIface" size="small" class="max-w-[160px]" v-if="monitorParsed.netInterfaces.length > 0">
+                    <el-select v-model="bandwidthIface" size="small" class="max-w-[160px]" v-if="monitorParsed.netInterfaces.length > 0" @change="resetActiveBandwidth">
                       <el-option v-for="iface in monitorParsed.netInterfaces" :key="iface.name" :label="iface.name" :value="iface.name" />
                     </el-select>
                     <span class="text-xs text-gray-400 ml-auto" v-if="bandwidthCurrent">↓{{ formatBytesPerSec(bandwidthCurrent.rx) }} ↑{{ formatBytesPerSec(bandwidthCurrent.tx) }}</span>
@@ -336,7 +448,7 @@
                         <span>0</span>
                       </div>
                       <div class="bandwidth-bars">
-                        <div v-for="(point, idx) in bandwidthHistory" :key="idx" class="bandwidth-bar-group" :title="point.time + ' ↓' + formatBytesPerSec(point.rx) + ' ↑' + formatBytesPerSec(point.tx)">
+                        <div v-for="(point, idx) in bandwidthChartPoints" :key="idx" class="bandwidth-bar-group" :title="point.time ? point.time + ' ↓' + formatBytesPerSec(point.rx) + ' ↑' + formatBytesPerSec(point.tx) : ''">
                           <div class="bandwidth-bar bandwidth-bar-rx" :style="{ height: bandwidthBarHeight(point.rx) + '%' }"></div>
                           <div class="bandwidth-bar bandwidth-bar-tx" :style="{ height: bandwidthBarHeight(point.tx) + '%' }"></div>
                         </div>
@@ -423,12 +535,26 @@
                       <el-radio-button value="mem">内存</el-radio-button>
                     </el-radio-group>
                     <el-input v-model="procFilter" size="small" placeholder="筛选进程..." clearable class="max-w-[200px]" :prefix-icon="Search" />
+                    <el-button
+                      v-if="!monitorParsed.nethogsAvailable"
+                      type="primary"
+                      plain
+                      size="small"
+                      :loading="installingNethogs"
+                      @click="installNethogs"
+                    >安装 nethogs</el-button>
                   </div>
                   <el-table :data="filteredProcesses" border size="small" max-height="360">
                     <el-table-column prop="user" label="用户" width="90" />
                     <el-table-column prop="pid" label="PID" width="80" />
                     <el-table-column prop="cpu" label="CPU%" width="80" sortable />
                     <el-table-column prop="mem" label="MEM%" width="80" sortable />
+                    <el-table-column prop="netRx" label="下行" width="110" sortable>
+                      <template #default="{ row }">{{ formatProcessBandwidth(row.netRx) }}</template>
+                    </el-table-column>
+                    <el-table-column prop="netTx" label="上行" width="110" sortable>
+                      <template #default="{ row }">{{ formatProcessBandwidth(row.netTx) }}</template>
+                    </el-table-column>
                     <el-table-column prop="command" label="命令" min-width="200" show-overflow-tooltip />
                     <el-table-column label="" width="70" align="center">
                       <template #default="{ row }">
@@ -437,6 +563,43 @@
                             <el-button size="small" type="danger" :icon="Close" title="结束进程" />
                           </template>
                         </el-popconfirm>
+                      </template>
+                    </el-table-column>
+                  </el-table>
+                </div>
+
+                <!-- 监听端口 -->
+                <div class="monitor-card mt-3">
+                  <div class="flex items-center gap-2 mb-2 flex-wrap">
+                    <h3 class="monitor-card-title mb-0">监听端口</h3>
+                    <el-input v-model="portFilter" size="small" placeholder="筛选端口、用户、应用..." clearable class="max-w-[240px]" :prefix-icon="Search" />
+                    <span class="text-xs text-gray-400">共 {{ filteredListeningPorts.length }} 项</span>
+                  </div>
+                  <el-table :data="filteredListeningPorts" border size="small" max-height="360" empty-text="未检测到监听端口（需要服务器提供 ss 命令）">
+                    <el-table-column prop="protocol" label="协议" width="80" sortable />
+                    <el-table-column prop="address" label="绑定地址" min-width="160" show-overflow-tooltip />
+                    <el-table-column prop="port" label="端口" width="90" sortable />
+                    <el-table-column prop="user" label="用户" width="110" show-overflow-tooltip />
+                    <el-table-column prop="pid" label="PID" width="90" sortable />
+                    <el-table-column prop="application" label="应用" min-width="180" show-overflow-tooltip />
+                    <el-table-column prop="netRx" label="下行" width="110" sortable>
+                      <template #default="{ row }">{{ formatProcessBandwidth(row.netRx) }}</template>
+                    </el-table-column>
+                    <el-table-column prop="netTx" label="上行" width="110" sortable>
+                      <template #default="{ row }">{{ formatProcessBandwidth(row.netTx) }}</template>
+                    </el-table-column>
+                    <el-table-column label="操作" width="90" align="center" fixed="right">
+                      <template #default="{ row }">
+                        <el-popconfirm
+                          v-if="row.pid"
+                          :title="'关闭应用 ' + row.application + '（PID ' + row.pid + '）？'"
+                          @confirm="killProcess(row.pid)"
+                        >
+                          <template #reference>
+                            <el-button size="small" type="danger" plain :icon="Close">关闭</el-button>
+                          </template>
+                        </el-popconfirm>
+                        <span v-else class="text-xs text-gray-400">无权限</span>
                       </template>
                     </el-table-column>
                   </el-table>
@@ -452,13 +615,15 @@
             :name="'plugin-' + plugin.id"
             lazy
           >
-            <component
-              v-if="pluginComponents[plugin.id]"
-              :is="pluginComponents[plugin.id]"
-              :profile-id="activeConnectionId"
-              :exec="pluginExec"
-              :call-ssh="callSsh"
-            />
+            <KeepAlive v-if="pluginComponents[plugin.id]">
+              <component
+                :is="pluginComponents[plugin.id]"
+                :key="`${plugin.id}:${activeConnectionId}`"
+                :profile-id="activeConnectionId"
+                :exec="pluginExec"
+                :call-ssh="callSsh"
+              />
+            </KeepAlive>
             <div v-else class="flex items-center justify-center py-10 text-gray-400">
               <el-icon class="is-loading mr-2"><Refresh /></el-icon>
               <span>Loading plugin...</span>
@@ -533,6 +698,9 @@
             <p>左侧管理文件夹与连接，右侧编辑当前选中的配置。</p>
           </div>
           <div class="flex gap-2">
+            <el-button v-if="multiSelectedProfileIds.size" type="success" plain :loading="batchConnecting" @click="connectSelectedProfiles">
+              批量连接（{{ multiSelectedProfileIds.size }}）
+            </el-button>
             <el-button :icon="Upload" plain @click="openTextImportDialog">导入</el-button>
             <el-button :icon="Download" plain @click="openRemoteImportDialog">远端导入</el-button>
             <el-button :icon="FolderAdd" plain @click="newFolderDraft(null)">新建文件夹</el-button>
@@ -562,10 +730,12 @@
                 v-for="node in visibleTreeNodes"
                 :key="node.key"
                 class="tree-node"
-                :class="[node.key === selectedNodeKey ? 'is-active' : '', dragOverTarget === node.key ? 'drag-over' : '', dragInsertPos === node.key + ':before' ? 'drag-insert-before' : '', dragInsertPos === node.key + ':after' ? 'drag-insert-after' : '']"
+                :class="[node.key === selectedNodeKey ? 'is-active' : '', node.type === 'profile' && multiSelectedProfileIds.has(node.id) ? 'is-multi-selected' : '', dragOverTarget === node.key ? 'drag-over' : '', dragInsertPos === node.key + ':before' ? 'drag-insert-before' : '', dragInsertPos === node.key + ':after' ? 'drag-insert-after' : '']"
                 :style="{ paddingLeft: `${10 + node.depth * 18}px` }"
                 draggable="true"
-                @click="selectTreeNode(node)"
+                @click="onConfigNodeClick($event, node)"
+                @contextmenu.prevent.stop="openTreeContextMenu($event, node)"
+                @dblclick.prevent="node.type === 'profile' && connectFromDialog(node.id)"
                 @dragstart="onTreeDragStart($event, node)"
                 @dragend="onTreeDragEnd"
                 @dragover.prevent="onTreeDragOver($event, node)"
@@ -903,29 +1073,6 @@
         </template>
       </el-dialog>
 
-      <!-- SFTP 文件编辑弹窗 -->
-      <el-dialog v-model="fileEditorVisible" :title="'编辑: ' + fileEditorPath" width="75vw" top="5vh" :close-on-click-modal="false" append-to-body>
-        <div v-if="fileEditorLoading" class="py-10 text-center text-gray-400">加载中...</div>
-        <template v-else>
-          <div class="flex items-center gap-2 mb-2 text-xs text-gray-400">
-            <span>{{ fileEditorPath }}</span>
-            <span>·</span>
-            <span>{{ formatBytes(fileEditorSize) }}</span>
-          </div>
-          <el-input
-            v-model="fileEditorContent"
-            type="textarea"
-            :rows="24"
-            class="file-editor-textarea"
-            spellcheck="false"
-          />
-        </template>
-        <template #footer>
-          <el-button @click="fileEditorVisible = false">取消</el-button>
-          <el-button type="primary" :loading="fileEditorSaving" @click="saveFileEditor">保存</el-button>
-        </template>
-      </el-dialog>
-
       <!-- SFTP 解压弹窗 -->
       <el-dialog v-model="extractDialogVisible" title="解压文件" width="560px" :close-on-click-modal="false" append-to-body @closed="extractStatus = 'idle'">
         <template v-if="extractStatus === 'idle'">
@@ -1103,6 +1250,89 @@
         </el-table>
       </el-dialog>
 
+      <div
+        v-if="connectionContext.visible"
+        class="connection-context-menu"
+        :style="{ left: connectionContext.x + 'px', top: connectionContext.y + 'px' }"
+        @pointerdown.stop
+      >
+        <button @click="editContextConnection"><span><el-icon><Edit /></el-icon></span>编辑连接</button>
+        <button @click="copyConnectionHost"><span>Host</span>复制服务器 Host</button>
+        <button @click="openQuickDnsDialog"><span>DNS</span>快速新增解析</button>
+        <button @click="copyConnectionPassword"><span>•••</span>复制密码</button>
+        <button @click="copyConnectionIp"><span>IP</span>复制 IP</button>
+      </div>
+
+      <div
+        v-if="treeContext.visible"
+        class="mini-sftp-context-menu tree-context-menu"
+        :style="{ left: treeContext.x + 'px', top: treeContext.y + 'px' }"
+        @pointerdown.stop
+      >
+        <button @click="editContextFolder">编辑文件夹</button>
+        <button @click="addConnectionToContextFolder">添加连接</button>
+        <button @click="connectContextFolder">全部连接</button>
+        <button class="is-danger" @click="deleteContextFolder">删除文件夹</button>
+      </div>
+
+      <div
+        v-if="miniSftpMenu.visible"
+        class="mini-sftp-context-menu"
+        :style="{ left: miniSftpMenu.x + 'px', top: miniSftpMenu.y + 'px' }"
+        @pointerdown.stop
+      >
+        <template v-if="miniSftpMenu.row">
+          <button v-if="miniSftpMenu.row.isDirectory" @click="runMiniSftpAction('open')">打开目录</button>
+          <button v-else @click="runMiniSftpAction('edit')">编辑文件</button>
+          <button v-if="isArchiveFile(miniSftpMenu.row.name)" @click="runMiniSftpAction('extract')">解压文件</button>
+          <button v-if="miniSftpMenu.row.isDirectory" @click="runMiniSftpAction('compress')">压缩目录</button>
+          <button @click="runMiniSftpAction('download')">下载</button>
+          <button @click="runMiniSftpAction('rename')">重命名</button>
+          <button class="is-danger" @click="runMiniSftpAction('delete')">删除</button>
+        </template>
+        <template v-else>
+          <button @click="runMiniSftpAction('up')">返回上级</button>
+          <button @click="runMiniSftpAction('refresh')">刷新目录</button>
+          <button @click="runMiniSftpAction('path')">输入路径</button>
+          <button @click="runMiniSftpAction('mkdir')">新建目录</button>
+          <button @click="runMiniSftpAction('new-file')">新建文件</button>
+          <button @click="runMiniSftpAction('upload')">上传文件</button>
+        </template>
+      </div>
+
+      <div v-if="terminalContext.visible" class="mini-sftp-context-menu" :style="{ left: terminalContext.x + 'px', top: terminalContext.y + 'px' }" @pointerdown.stop>
+        <button @click="extractTerminalToCollection">提取到集合终端</button>
+      </div>
+
+      <el-dialog v-model="quickDnsVisible" title="快速新增解析" width="500px" :close-on-click-modal="false" append-to-body>
+        <el-alert type="info" :closable="false" show-icon class="mb-4">
+          将为服务器 {{ quickDnsProfile?.name || '' }} 创建 {{ quickDnsForm.recordType }} 记录
+        </el-alert>
+        <el-form label-position="top">
+          <el-form-item label="DNS 账号" required>
+            <el-select v-model="quickDnsForm.account" class="w-full" placeholder="请选择 DNS 账号" :loading="quickDnsLoadingAccounts" @change="loadQuickDnsDomains">
+              <el-option v-for="item in quickDnsAccounts" :key="item.name" :label="item.name" :value="item.name" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="域名" required>
+            <el-select v-model="quickDnsForm.domainKey" class="w-full" placeholder="请选择域名" :loading="quickDnsLoadingDomains" :disabled="!quickDnsForm.account">
+              <el-option v-for="item in quickDnsDomains" :key="item.domainId + ':' + item.domain" :label="item.domain" :value="item.domainId + ':' + item.domain" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="Name" required>
+            <el-input v-model="quickDnsForm.name" placeholder="例如：www 或 @" @keyup.enter="submitQuickDns" />
+          </el-form-item>
+          <div class="quick-dns-preview">
+            <span>{{ quickDnsForm.recordType }}</span>
+            <code>{{ quickDnsForm.value }}</code>
+          </div>
+        </el-form>
+        <template #footer>
+          <el-button @click="quickDnsVisible = false">取消</el-button>
+          <el-button type="primary" :loading="quickDnsSubmitting" @click="submitQuickDns">添加解析</el-button>
+        </template>
+      </el-dialog>
+
       <!-- 传输进度浮动面板 -->
       <div v-if="transferQueue.length > 0" class="transfer-panel">
         <div class="transfer-panel-header" @click="transferPanelExpanded = !transferPanelExpanded">
@@ -1145,13 +1375,15 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { persistentStorage } from '../utils/sqliteStorage'
 import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { ArrowLeft, ArrowRight, Close, Delete, Document, Download, Edit, EditPen, Folder, FolderAdd, Monitor, Plus, Refresh, Search, Setting, SwitchButton, Upload } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, CaretRight, Close, CopyDocument, Delete, Document, DocumentAdd, Download, Edit, EditPen, Folder, FolderAdd, FolderOpened, Location, Monitor, Plus, Refresh, Search, Setting, SwitchButton, Top, Upload, VideoPlay } from '@element-plus/icons-vue'
 import { formatBytes } from '../utils/devTools'
+import { addDomainRecord, getAccountList, getDomainList } from '../utils/api/dns.ts'
 import { useSshPlugins } from '../composables/useSshPlugins'
 import PluginMarketplace from './ssh/PluginMarketplace.vue'
 
@@ -1163,7 +1395,202 @@ const folders = ref([])
 const tunnels = ref([])
 const activeConnectionId = ref('')
 const HISTORY_STORAGE_KEY = 'ran-pak-ssh-connection-history'
+const EXPANDED_FOLDERS_STORAGE_KEY = 'ran-pak-ssh-expanded-folders'
 const connectionHistory = ref([])
+const connectionContext = reactive({ visible: false, x: 0, y: 0, profile: null })
+const treeContext = reactive({ visible: false, x: 0, y: 0, folderId: '' })
+const quickDnsVisible = ref(false)
+const quickDnsProfile = ref(null)
+const quickDnsAccounts = ref([])
+const quickDnsDomains = ref([])
+const quickDnsLoadingAccounts = ref(false)
+const quickDnsLoadingDomains = ref(false)
+const quickDnsSubmitting = ref(false)
+const quickDnsForm = reactive({ account: '', domainKey: '', name: '', recordType: 'A', value: '' })
+
+function closeConnectionContextMenu() {
+  connectionContext.visible = false
+  connectionContext.profile = null
+  miniSftpMenu.visible = false
+  miniSftpMenu.row = null
+  terminalContext.visible = false
+  terminalContext.tab = null
+  treeContext.visible = false
+  treeContext.folderId = ''
+}
+
+function openConnectionContextMenu(event, profile) {
+  const menuWidth = 210
+  const menuHeight = 220
+  connectionContext.profile = profile
+  connectionContext.x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8))
+  connectionContext.y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8))
+  connectionContext.visible = true
+}
+
+async function copyText(text, successMessage) {
+  try {
+    await navigator.clipboard.writeText(String(text || ''))
+    ElMessage.success(successMessage)
+  } catch {
+    ElMessage.error('写入剪贴板失败')
+  }
+}
+
+function takeContextProfile() {
+  const profile = connectionContext.profile
+  closeConnectionContextMenu()
+  return profile
+}
+
+function editContextConnection() {
+  const profile = takeContextProfile()
+  if (profile) openConnectionDialog(profile)
+}
+
+function openTreeContextMenu(event, node) {
+  if (node.type !== 'folder') return
+  const menuWidth = 180
+  const menuHeight = 158
+  treeContext.folderId = node.id
+  treeContext.x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8))
+  treeContext.y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8))
+  treeContext.visible = true
+}
+
+function takeContextFolderId() {
+  const folderId = treeContext.folderId
+  closeConnectionContextMenu()
+  return folderId
+}
+
+function editContextFolder() {
+  const folderId = takeContextFolderId()
+  if (folderId) selectFolderNode(folderId)
+}
+
+function addConnectionToContextFolder() {
+  const folderId = takeContextFolderId()
+  if (folderId) newProfileDraft(folderId)
+}
+
+async function connectContextFolder() {
+  const folderId = takeContextFolderId()
+  if (!folderId) return
+  const descendantIds = new Set([folderId])
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const folder of folders.value) {
+      if (descendantIds.has(folder.parentId) && !descendantIds.has(folder.id)) {
+        descendantIds.add(folder.id)
+        changed = true
+      }
+    }
+  }
+  const profileIds = profiles.value.filter((profile) => descendantIds.has(profile.folderId)).map((profile) => profile.id)
+  if (!profileIds.length) return ElMessage.info('该文件夹下没有连接')
+  multiSelectedProfileIds.value = new Set(profileIds)
+  await connectSelectedProfiles()
+}
+
+async function deleteContextFolder() {
+  const folderId = takeContextFolderId()
+  if (!folderId) return
+  selectFolderNode(folderId)
+  await deleteSelectedFolder()
+}
+
+async function copyConnectionHost() {
+  const profile = takeContextProfile()
+  if (profile?.host) await copyText(profile.host, 'Host 已复制')
+}
+
+async function copyConnectionPassword() {
+  const profile = takeContextProfile()
+  if (!profile) return
+  const response = await callSsh('copyPassword', profile.id)
+  if (response?.ok) ElMessage.success('密码已复制')
+  else ElMessage.error(response?.error || '复制密码失败')
+}
+
+async function copyConnectionIp() {
+  const profile = takeContextProfile()
+  if (!profile) return
+  const response = await callSsh('resolveProfileHost', profile.id)
+  if (!response?.ok) return ElMessage.error(response?.error || '解析服务器 IP 失败')
+  await copyText(response.data.address, `IP ${response.data.address} 已复制`)
+}
+
+function inferDnsRecord(host) {
+  const value = String(host || '').trim().replace(/^\[|\]$/g, '')
+  const ipv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) && value.split('.').every((part) => Number(part) <= 255)
+  if (ipv4) return { recordType: 'A', value }
+  if (value.includes(':')) return { recordType: 'AAAA', value }
+  return { recordType: 'CNAME', value }
+}
+
+async function openQuickDnsDialog() {
+  const profile = takeContextProfile()
+  if (!profile) return
+  quickDnsProfile.value = profile
+  Object.assign(quickDnsForm, { account: '', domainKey: '', name: '', ...inferDnsRecord(profile.host) })
+  quickDnsAccounts.value = []
+  quickDnsDomains.value = []
+  quickDnsVisible.value = true
+  quickDnsLoadingAccounts.value = true
+  try {
+    const response = await getAccountList()
+    quickDnsAccounts.value = Array.isArray(response?.data) ? response.data : []
+    if (quickDnsAccounts.value.length === 1) {
+      quickDnsForm.account = quickDnsAccounts.value[0].name
+      await loadQuickDnsDomains()
+    }
+  } finally {
+    quickDnsLoadingAccounts.value = false
+  }
+}
+
+async function loadQuickDnsDomains() {
+  quickDnsForm.domainKey = ''
+  quickDnsDomains.value = []
+  if (!quickDnsForm.account) return
+  quickDnsLoadingDomains.value = true
+  try {
+    const response = await getDomainList(quickDnsForm.account)
+    quickDnsDomains.value = Array.isArray(response?.data) ? response.data : []
+    if (quickDnsDomains.value.length === 1) {
+      const item = quickDnsDomains.value[0]
+      quickDnsForm.domainKey = `${item.domainId}:${item.domain}`
+    }
+  } finally {
+    quickDnsLoadingDomains.value = false
+  }
+}
+
+async function submitQuickDns() {
+  const domain = quickDnsDomains.value.find((item) => `${item.domainId}:${item.domain}` === quickDnsForm.domainKey)
+  const name = quickDnsForm.name.trim()
+  if (!quickDnsForm.account) return ElMessage.warning('请选择 DNS 账号')
+  if (!domain) return ElMessage.warning('请选择域名')
+  if (!name) return ElMessage.warning('请输入 Name')
+  quickDnsSubmitting.value = true
+  try {
+    const response = await addDomainRecord(quickDnsForm.account, {
+      domainId: domain.domainId,
+      domain: domain.domain,
+      rr: name,
+      record_type: quickDnsForm.recordType,
+      value: quickDnsForm.value,
+      line: '',
+    })
+    if (!response) return ElMessage.error('添加解析失败')
+    ElMessage.success('解析添加成功')
+    quickDnsVisible.value = false
+  } finally {
+    quickDnsSubmitting.value = false
+  }
+}
 
 async function loadConnectionHistory() {
   const res = await window.electronAPI?.ssh?.getHistory?.()
@@ -1186,14 +1613,22 @@ function removeConnectionHistory(profileId) {
 const connectionDialogVisible = ref(false)
 const selectedTreeType = ref('root')
 const selectedTreeId = ref('')
-const expandedFolderIds = ref(new Set())
+const multiSelectedProfileIds = ref(new Set())
+const batchConnecting = ref(false)
+const expandedFolderIds = ref(loadExpandedFolderIds())
 const saving = ref(false)
 const connecting = ref(false)
 const connectingId = ref('')
 const terminalHost = ref(null)
 const sftpDropRef = ref(null)
+const miniSftpRef = ref(null)
 const activeTerminal = ref(null)
 const mountedTerminalKey = ref('')
+let terminalResizeObserver = null
+let terminalResizeFrame = 0
+let terminalWasAtBottom = true
+let terminalFitAddon = null
+let sshPageDeactivated = false
 const stateByProfile = reactive({})
 const profileForm = reactive(defaultProfileForm())
 const folderForm = reactive(defaultFolderForm())
@@ -1201,6 +1636,9 @@ const dragNode = ref(null)
 const dragOverTarget = ref('')
 const dragInsertPos = ref('')
 const sftpDragOver = ref(false)
+const miniSftpDragOver = ref(false)
+const miniSftpMenu = reactive({ visible: false, x: 0, y: 0, row: null })
+const terminalContext = reactive({ visible: false, x: 0, y: 0, tab: null })
 const sftpSortField = ref('type')
 const sftpSortOrder = ref('asc')
 const transferQueue = ref([])
@@ -1217,10 +1655,14 @@ const privateKeyManageVisible = ref(false)
 const privateKeyList = ref([])
 const privateKeyForm = reactive({ id: '', name: '', content: '', password: '' })
 const savingKey = ref(false)
-const toolbarExpanded = ref(false)
 const toolbarTab = ref('quickInput')
+const resettingTerminal = ref(false)
 const quickInputText = ref('')
+const tmuxSessions = ref([])
+const tmuxLoading = ref(false)
+const tmuxError = ref('')
 const presetCommands = ref([])
+const presetSearch = ref('')
 const presetExpandedIds = ref(new Set())
 const presetDialogVisible = ref(false)
 const presetForm = reactive({ id: '', type: 'command', name: '', command: '', params: '', remark: '', parentId: '' })
@@ -1240,24 +1682,8 @@ const dirDownloadStage = ref('')
 const dirDownloadPercent = ref(0)
 const dirDownloadError = ref('')
 const dirDownloadLocalPath = ref('')
-const monitorData = ref(null)
-const monitorLoading = ref(false)
-const monitorAutoRefresh = ref(false)
-const monitorLastTime = ref('')
 let monitorTimer = null
-const procSortBy = ref('cpu')
-const procFilter = ref('')
-const bandwidthIface = ref('')
-const bandwidthHistory = ref([])
-const bandwidthPrevSnapshot = ref(null)
-const bandwidthPrevTime = ref(0)
 const BANDWIDTH_MAX_POINTS = 30
-const fileEditorVisible = ref(false)
-const fileEditorLoading = ref(false)
-const fileEditorSaving = ref(false)
-const fileEditorPath = ref('')
-const fileEditorContent = ref('')
-const fileEditorSize = ref(0)
 const extractDialogVisible = ref(false)
 const extractFileName = ref('')
 const extractTargetDir = ref('')
@@ -1292,7 +1718,14 @@ let unsubscribeTransferProgress = null
 let unsubscribeCloudSync = null
 let unsubscribeSftpDrop = null
 
-const connectedProfiles = computed(() => profiles.value.filter((profile) => profile.status === 'connected'))
+const connectedProfiles = computed(() => profiles.value
+  .filter((profile) => profile.status === 'connected')
+  .sort((left, right) => {
+    const leftTime = Date.parse(left.connectedAt || '') || 0
+    const rightTime = Date.parse(right.connectedAt || '') || 0
+    if (leftTime !== rightTime) return leftTime - rightTime
+    return String(left.id).localeCompare(String(right.id))
+  }))
 const historyProfiles = computed(() => {
   return connectionHistory.value
     .map((id) => profiles.value.find((p) => p.id === id))
@@ -1300,6 +1733,18 @@ const historyProfiles = computed(() => {
 })
 const activeProfile = computed(() => profiles.value.find((profile) => profile.id === activeConnectionId.value) || null)
 const activeState = computed(() => stateFor(activeConnectionId.value))
+const monitorData = computed({ get: () => activeState.value.monitorData, set: (value) => { activeState.value.monitorData = value } })
+const monitorLoading = computed({ get: () => activeState.value.monitorLoading, set: (value) => { activeState.value.monitorLoading = value } })
+const monitorAutoRefresh = computed({ get: () => activeState.value.monitorAutoRefresh, set: (value) => { activeState.value.monitorAutoRefresh = value } })
+const monitorLastTime = computed({ get: () => activeState.value.monitorLastTime, set: (value) => { activeState.value.monitorLastTime = value } })
+const procSortBy = computed({ get: () => activeState.value.procSortBy, set: (value) => { activeState.value.procSortBy = value } })
+const procFilter = computed({ get: () => activeState.value.procFilter, set: (value) => { activeState.value.procFilter = value } })
+const portFilter = computed({ get: () => activeState.value.portFilter, set: (value) => { activeState.value.portFilter = value } })
+const installingNethogs = computed({ get: () => activeState.value.installingNethogs, set: (value) => { activeState.value.installingNethogs = value } })
+const bandwidthIface = computed({ get: () => activeState.value.bandwidthIface, set: (value) => { activeState.value.bandwidthIface = value } })
+const bandwidthHistory = computed({ get: () => activeState.value.bandwidthHistory, set: (value) => { activeState.value.bandwidthHistory = value } })
+const bandwidthPrevSnapshot = computed({ get: () => activeState.value.bandwidthPrevSnapshot, set: (value) => { activeState.value.bandwidthPrevSnapshot = value } })
+const bandwidthPrevTime = computed({ get: () => activeState.value.bandwidthPrevTime, set: (value) => { activeState.value.bandwidthPrevTime = value } })
 const activeTerminalTab = computed(() => activeState.value.terminals.find((tab) => tab.id === activeState.value.activeTerminalId) || null)
 const activeTunnels = computed(() => tunnels.value.filter((tunnel) => tunnel.profileId === activeConnectionId.value))
 const sortedRemoteFiles = computed(() => {
@@ -1347,10 +1792,16 @@ const editorHint = computed(() => {
 })
 
 onMounted(async () => {
+  window.addEventListener('pointerdown', closeConnectionContextMenu)
+  window.addEventListener('blur', closeConnectionContextMenu)
+  window.addEventListener('resize', closeConnectionContextMenu)
   unsubscribeShellData = window.electronAPI?.ssh?.onShellData?.((payload) => {
     const terminalKey = `${payload?.profileId || ''}:${payload?.shellId || ''}`
     if (terminalKey === mountedTerminalKey.value && activeTerminal.value) {
-      activeTerminal.value.write(String(payload.data || ''))
+      const data = String(payload.data || '')
+      activeTerminal.value.write(data)
+      trackShellOutputPath(data, activeTerminalTab.value)
+      trackAlternateScreen(data, activeTerminal.value, activeTerminalTab.value, payload.profileId)
     }
   })
   unsubscribeTransferProgress = window.electronAPI?.ssh?.onTransferProgress?.((payload) => {
@@ -1374,6 +1825,9 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('pointerdown', closeConnectionContextMenu)
+  window.removeEventListener('blur', closeConnectionContextMenu)
+  window.removeEventListener('resize', closeConnectionContextMenu)
   unsubscribeShellData?.()
   unsubscribeTransferProgress?.()
   unsubscribeCloudSync?.()
@@ -1382,18 +1836,43 @@ onBeforeUnmount(() => {
   if (monitorTimer) { clearInterval(monitorTimer); monitorTimer = null }
 })
 
+onActivated(async () => {
+  if (sshPageDeactivated) {
+    sshPageDeactivated = false
+    await refreshAll()
+  }
+  await nextTick()
+  if (!activeTerminal.value || activeState.value.workTab !== 'terminal') return
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  resizeTerminalToHost(activeTerminal.value, activeTerminalTab.value, true)
+  if (terminalWasAtBottom) activeTerminal.value.scrollToBottom()
+  activeTerminal.value.refresh(0, activeTerminal.value.rows - 1)
+})
+
+onDeactivated(() => {
+  sshPageDeactivated = true
+  const buffer = activeTerminal.value?.buffer?.active
+  terminalWasAtBottom = !buffer || buffer.viewportY >= buffer.baseY
+  if (terminalResizeFrame) cancelAnimationFrame(terminalResizeFrame)
+  terminalResizeFrame = 0
+})
+
 watch([activeConnectionId, () => activeState.value.workTab, () => activeState.value.activeTerminalId], async () => {
   if (activeState.value.workTab === 'terminal') await mountTerminal()
   else disposeTerminal()
 })
 
 watch(connectionDialogVisible, (visible) => {
-  if (!visible) configSearchQuery.value = ''
+  if (!visible) {
+    configSearchQuery.value = ''
+    multiSelectedProfileIds.value = new Set()
+  }
 })
-watch(bandwidthIface, () => {
+function resetActiveBandwidth() {
   bandwidthHistory.value = []
   bandwidthPrevSnapshot.value = null
-})
+  bandwidthPrevTime.value = 0
+}
 
 function createJumpHost() {
   return { host: '', port: 22, username: '', password: '', privateKeyName: '', privateKeyPath: '', passphrase: '' }
@@ -1428,12 +1907,26 @@ function defaultConnectionState() {
   return {
     workTab: 'terminal',
     remotePath: '',
+    homePath: '',
+    previousRemotePath: '',
     remoteFiles: [],
     loadingDir: false,
     startingTunnel: false,
-    terminals: [{ id: firstId, shellId: '', title: '终端 1' }],
+    terminals: [{ id: firstId, shellId: '', title: '终端 1', remotePath: '', previousRemotePath: '' }],
     activeTerminalId: firstId,
     terminalSeq: 1,
+    monitorData: null,
+    monitorLoading: false,
+    monitorAutoRefresh: false,
+    monitorLastTime: '',
+    procSortBy: 'cpu',
+    procFilter: '',
+    portFilter: '',
+    installingNethogs: false,
+    bandwidthIface: '',
+    bandwidthHistory: [],
+    bandwidthPrevSnapshot: null,
+    bandwidthPrevTime: 0,
     tunnelForm: {
       type: 'local',
       localHost: '127.0.0.1',
@@ -1480,13 +1973,10 @@ async function refreshAll() {
 }
 
 function activateConnection(profileId) {
-  activeConnectionId.value = profileId
-  monitorData.value = null
-  monitorAutoRefresh.value = false
+  if (profileId === activeConnectionId.value) return
   if (monitorTimer) { clearInterval(monitorTimer); monitorTimer = null }
-  bandwidthHistory.value = []
-  bandwidthPrevSnapshot.value = null
-  bandwidthIface.value = ''
+  activeConnectionId.value = profileId
+  if (monitorAutoRefresh.value) toggleMonitorAuto(true)
 }
 
 async function openConnectionDialog(profile = null) {
@@ -1494,7 +1984,6 @@ async function openConnectionDialog(profile = null) {
   configSearchQuery.value = ''
   await refreshAll()
   await loadPrivateKeys()
-  expandedFolderIds.value = new Set()
   if (profile?.id) selectProfileNode(profile.id)
   else selectRootNode()
 }
@@ -1722,11 +2211,25 @@ function isFolderExpanded(folderId) {
   return expandedFolderIds.value.has(folderId)
 }
 
+function loadExpandedFolderIds() {
+  try {
+    const value = JSON.parse(persistentStorage.getItem(EXPANDED_FOLDERS_STORAGE_KEY) || '[]')
+    return new Set(Array.isArray(value) ? value.filter((id) => typeof id === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function saveExpandedFolderIds() {
+  persistentStorage.setItem(EXPANDED_FOLDERS_STORAGE_KEY, JSON.stringify([...expandedFolderIds.value]))
+}
+
 function toggleFolder(folderId) {
   const next = new Set(expandedFolderIds.value)
   if (next.has(folderId)) next.delete(folderId)
   else next.add(folderId)
   expandedFolderIds.value = next
+  saveExpandedFolderIds()
 }
 
 function expandAncestors(folderId) {
@@ -1737,6 +2240,7 @@ function expandAncestors(folderId) {
     cursor = folders.value.find((folder) => folder.id === cursor.parentId)
   }
   expandedFolderIds.value = next
+  saveExpandedFolderIds()
 }
 
 function defaultParentFolderId() {
@@ -1779,6 +2283,23 @@ function selectTreeNode(node) {
   else selectProfileNode(node.id)
 }
 
+function onConfigNodeClick(event, node) {
+  if (node.type === 'folder') {
+    toggleFolder(node.id)
+    return
+  }
+  if (node.type === 'profile' && (event.ctrlKey || event.metaKey)) {
+    const next = new Set(multiSelectedProfileIds.value)
+    if (next.has(node.id)) next.delete(node.id)
+    else next.add(node.id)
+    multiSelectedProfileIds.value = next
+    if (next.has(node.id)) selectProfileNode(node.id)
+    return
+  }
+  multiSelectedProfileIds.value = new Set()
+  selectTreeNode(node)
+}
+
 function newFolderDraft(parentId = null) {
   const resolvedParentId = parentId === null ? defaultParentFolderId() : parentId
   selectedTreeType.value = 'folder'
@@ -1818,10 +2339,35 @@ async function saveFolderDraft() {
 
 async function deleteSelectedFolder() {
   if (!folderForm.id) return
-  const confirmed = await ElMessageBox.confirm('仅空文件夹可以删除，确定继续？', '删除文件夹', { type: 'warning' }).catch(() => false)
+  const targetId = folderForm.id
+  const descendantIds = new Set([targetId])
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const folder of folders.value) {
+      if (descendantIds.has(folder.parentId) && !descendantIds.has(folder.id)) {
+        descendantIds.add(folder.id)
+        changed = true
+      }
+    }
+  }
+  const nestedFolderCount = descendantIds.size - 1
+  const connectionCount = profiles.value.filter((profile) => descendantIds.has(profile.folderId)).length
+  const nonEmpty = nestedFolderCount > 0 || connectionCount > 0
+  const confirmed = await ElMessageBox.confirm(`确定删除文件夹“${folderForm.name}”？`, '删除文件夹', {
+    type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消',
+  }).catch(() => false)
   if (!confirmed) return
-  const parentId = folders.value.find((folder) => folder.id === folderForm.id)?.parentId || ''
-  const response = await callSsh('deleteFolder', folderForm.id)
+  if (nonEmpty) {
+    const recursiveConfirmed = await ElMessageBox.confirm(
+      `此文件夹包含 ${nestedFolderCount} 个子文件夹和 ${connectionCount} 个连接配置。继续将永久删除全部内容，并断开其中已连接的会话。`,
+      '确认删除非空文件夹',
+      { type: 'error', confirmButtonText: '删除文件夹及全部内容', cancelButtonText: '取消' },
+    ).catch(() => false)
+    if (!recursiveConfirmed) return
+  }
+  const parentId = folders.value.find((folder) => folder.id === targetId)?.parentId || ''
+  const response = await callSsh('deleteFolder', { id: targetId, recursive: nonEmpty })
   if (!response?.ok) {
     ElMessage.error(response?.error || '删除文件夹失败')
     return
@@ -2069,9 +2615,19 @@ async function syncRemoteImportSource(sourceId) {
 }
 
 async function saveProfile() {
+  const plainProfile = JSON.parse(JSON.stringify(profileForm))
+  const payload = {
+    ...plainProfile,
+    name: String(profileForm.name || '').trim(),
+    host: String(profileForm.host || '').trim(),
+    username: String(profileForm.username || '').trim(),
+  }
+  if (!payload.name) { ElMessage.warning('请输入连接名称'); return null }
+  if (!payload.host) { ElMessage.warning('请输入服务器 Host'); return null }
+  if (!payload.username) { ElMessage.warning('请输入用户名'); return null }
   saving.value = true
   try {
-    const response = await callSsh('saveProfile', { ...profileForm })
+    const response = await callSsh('saveProfile', payload)
     if (!response?.ok) {
       ElMessage.error(response?.error || '保存失败')
       return null
@@ -2083,6 +2639,9 @@ async function saveProfile() {
     expandAncestors(response.data.folderId || '')
     ElMessage.success('SSH 连接已保存')
     return response.data
+  } catch (error) {
+    ElMessage.error(error?.message || '保存 SSH 连接失败，请重启应用后重试')
+    return null
   } finally {
     saving.value = false
   }
@@ -2092,7 +2651,6 @@ async function saveAndConnect() {
   const profile = await saveProfile()
   if (!profile) return
   await connectProfile(profile.id)
-  connectionDialogVisible.value = false
 }
 
 async function quickConnect(profileId) {
@@ -2101,7 +2659,21 @@ async function quickConnect(profileId) {
 
 async function connectFromDialog(profileId) {
   await connectProfile(profileId)
-  connectionDialogVisible.value = false
+}
+
+async function connectSelectedProfiles() {
+  const profileIds = [...multiSelectedProfileIds.value]
+  if (!profileIds.length || batchConnecting.value) return
+  batchConnecting.value = true
+  let successCount = 0
+  try {
+    for (const profileId of profileIds) {
+      if (await connectProfile(profileId)) successCount += 1
+    }
+    if (successCount) ElMessage.success(`批量连接完成：成功 ${successCount}/${profileIds.length}`)
+  } finally {
+    batchConnecting.value = false
+  }
 }
 
 async function connectProfile(profileId) {
@@ -2111,13 +2683,17 @@ async function connectProfile(profileId) {
     const response = await callSsh('connect', profileId)
     if (!response?.ok) {
       ElMessage.error(response?.error || '连接失败')
-      return
+      return false
     }
     activeConnectionId.value = profileId
     stateFor(profileId)
     pushConnectionHistory(profileId)
     await refreshAll()
     ElMessage.success('SSH 已连接')
+    return true
+  } catch (error) {
+    ElMessage.error(error?.message || 'SSH 连接请求失败，请重启应用后重试')
+    return false
   } finally {
     connecting.value = false
     connectingId.value = ''
@@ -2131,6 +2707,7 @@ async function disconnectConnection(profileId) {
     return
   }
   if (mountedTerminalKey.value.startsWith(`${profileId}:`)) disposeTerminal()
+  delete stateByProfile[profileId]
   await refreshAll()
 }
 
@@ -2197,19 +2774,61 @@ const monitorParsed = computed(() => {
     return { name: m[1], rx: nums[0] || 0, tx: nums[8] || 0 }
   }).filter((n) => n && n.name !== 'lo')
   const procLines = (d.topProcesses || '').split('\n').filter(Boolean)
+  const processBandwidth = new Map()
+  for (const line of (d.processBandwidth || '').split('\n').filter(Boolean)) {
+    // nethogs trace mode: program/pid/uid sent_kb_s received_kb_s
+    const match = line.trim().match(/^(.+)\/(\d+)\/(\d+)\s+([\d.]+)\s+([\d.]+)$/)
+    if (!match) continue
+    const pid = match[2]
+    // 多次采样时保留最新一帧，避免把不同时间点的速率累加。
+    processBandwidth.set(pid, { tx: (Number(match[4]) || 0) * 1024, rx: (Number(match[5]) || 0) * 1024 })
+  }
   const processes = procLines.slice(1).map((line) => {
     const p = line.split(/\s+/)
-    return { user: p[0], pid: p[1], cpu: p[2], mem: p[3], command: p.slice(10).join(' ') }
+    const bandwidth = processBandwidth.get(p[1])
+    return { user: p[0], pid: p[1], cpu: p[2], mem: p[3], command: p.slice(10).join(' '), netRx: bandwidth?.rx ?? null, netTx: bandwidth?.tx ?? null }
   })
+  const processOwners = new Map()
+  for (const line of (d.processOwners || '').split('\n').filter(Boolean)) {
+    const match = line.trim().match(/^(\d+)\s+(\S+)\s+(.+)$/)
+    if (match) processOwners.set(match[1], { user: match[2], command: match[3] })
+  }
+  const listeningPorts = (d.listeningPorts || '').split('\n').filter(Boolean).map((line) => {
+    const match = line.trim().match(/^(tcp|udp)\S*\s+\S+\s+\d+\s+\d+\s+(\S+)\s+\S+(?:\s+(.*))?$/i)
+    if (!match) return null
+    const local = match[2]
+    const separator = local.lastIndexOf(':')
+    if (separator < 0) return null
+    const processText = match[3] || ''
+    const processMatch = processText.match(/\("([^"]+)",pid=(\d+)/)
+    const pid = processMatch?.[2] || ''
+    const owner = processOwners.get(pid)
+    return {
+      protocol: match[1].toUpperCase(),
+      address: local.slice(0, separator).replace(/^\[|\]$/g, '') || '*',
+      port: Number(local.slice(separator + 1)) || local.slice(separator + 1),
+      pid,
+      user: owner?.user || '-',
+      application: processMatch?.[1] || owner?.command || '-',
+      netRx: processBandwidth.get(pid)?.rx ?? null,
+      netTx: processBandwidth.get(pid)?.tx ?? null,
+    }
+  }).filter(Boolean).sort((a, b) => Number(a.port) - Number(b.port) || a.protocol.localeCompare(b.protocol))
   const gpuLines = (d.gpu || '').split('\n').filter(Boolean)
   const gpus = gpuLines.map((line) => {
     const p = line.split(',').map((s) => s.trim())
     if (p.length < 8) return null
+    const index = Number(p[0])
+    const name = p[1]
+    const memTotal = Number(p[4])
+    // nvidia-smi 在驱动短暂不可用时可能输出 [N/A] 或不完整行；
+    // 这些行之前会被 parseFloat(... ) || 0 转成一张全为 0 的假 GPU 卡片。
+    if (!Number.isInteger(index) || index < 0 || !name || /^\[?N\/A\]?$/i.test(name) || !Number.isFinite(memTotal) || memTotal <= 0) return null
     return {
-      index: p[0], name: p[1],
+      index, name,
       gpuUtil: parseFloat(p[2]) || 0,
       memUtil: parseFloat(p[3]) || 0,
-      memTotal: parseFloat(p[4]) || 0,
+      memTotal,
       memUsed: parseFloat(p[5]) || 0,
       memFree: parseFloat(p[6]) || 0,
       temp: parseFloat(p[7]) || 0,
@@ -2218,7 +2837,7 @@ const monitorParsed = computed(() => {
       fanSpeed: p[10] || '',
       driverVersion: p[11] || '',
     }
-  }).filter(Boolean)
+  }).filter((gpu, index, list) => gpu && list.findIndex((item) => item?.index === gpu.index) === index)
   const blkLines = (d.blockDevices || '').split('\n').filter(Boolean)
   const blkAll = blkLines.map((line) => {
     const obj = {}
@@ -2286,21 +2905,26 @@ const monitorParsed = computed(() => {
     memPercent: memTotal > 0 ? Math.round(memUsed / memTotal * 100) : 0,
     swapTotal, swapUsed,
     swapPercent: swapTotal > 0 ? Math.round(swapUsed / swapTotal * 100) : 0,
-    disks, netInterfaces, processes, gpus, physicalDisks,
+    disks, netInterfaces, processes, listeningPorts, gpus, physicalDisks,
+    nethogsAvailable: String(d.nethogsAvailable || '').trim() === '1',
   }
 })
 
 async function refreshMonitor() {
-  if (!activeConnectionId.value) return
-  monitorLoading.value = true
+  const profileId = activeConnectionId.value
+  if (!profileId) return
+  const targetState = stateFor(profileId)
+  targetState.monitorLoading = true
   try {
-    const res = await callSsh('serverStats', activeConnectionId.value)
+    const res = await callSsh('serverStats', profileId)
     if (!res?.ok) { ElMessage.error(res?.error || '获取状态失败'); return }
-    monitorData.value = res.data
-    monitorLastTime.value = new Date().toLocaleTimeString()
-    nextTick(() => updateBandwidth(monitorParsed.value.netInterfaces))
+    targetState.monitorData = res.data
+    targetState.monitorLastTime = new Date().toLocaleTimeString()
+    // 仅在请求对应的服务器仍处于当前页时更新依赖解析结果的带宽采样，
+    // 避免切换期间完成的异步请求写入另一台服务器的状态。
+    if (activeConnectionId.value === profileId) nextTick(() => updateBandwidth(monitorParsed.value.netInterfaces))
   } catch { ElMessage.error('获取服务器状态异常') }
-  finally { monitorLoading.value = false }
+  finally { targetState.monitorLoading = false }
 }
 
 function toggleMonitorAuto(val) {
@@ -2321,6 +2945,14 @@ const filteredProcesses = computed(() => {
   return [...list].sort((a, b) => parseFloat(b[key]) - parseFloat(a[key]))
 })
 
+const filteredListeningPorts = computed(() => {
+  const q = portFilter.value.trim().toLowerCase()
+  const list = monitorParsed.value.listeningPorts || []
+  if (!q) return list
+  return list.filter((item) => [item.protocol, item.address, item.port, item.user, item.pid, item.application]
+    .some((value) => String(value || '').toLowerCase().includes(q)))
+})
+
 async function killProcess(pid) {
   if (!activeConnectionId.value) return
   try {
@@ -2331,11 +2963,59 @@ async function killProcess(pid) {
   } catch (e) { ElMessage.error(e?.message || '结束进程异常') }
 }
 
+async function installNethogs() {
+  if (!activeConnectionId.value || installingNethogs.value) return
+  installingNethogs.value = true
+  const command = `
+set -e
+if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo -n"; fi
+if command -v apt-get >/dev/null 2>&1; then
+  $SUDO apt-get update && $SUDO apt-get install -y nethogs
+elif command -v dnf >/dev/null 2>&1; then
+  $SUDO dnf install -y nethogs
+elif command -v yum >/dev/null 2>&1; then
+  $SUDO yum install -y nethogs
+elif command -v pacman >/dev/null 2>&1; then
+  $SUDO pacman -Sy --noconfirm nethogs
+elif command -v zypper >/dev/null 2>&1; then
+  $SUDO zypper --non-interactive install nethogs
+elif command -v apk >/dev/null 2>&1; then
+  $SUDO apk add nethogs
+else
+  echo "未找到受支持的包管理器" >&2
+  exit 127
+fi
+command -v nethogs >/dev/null 2>&1
+`.trim()
+  try {
+    const response = await callSsh('exec', activeConnectionId.value, command)
+    if (!response?.ok || response.data?.code !== 0) {
+      const detail = response?.error || response?.data?.stderr || response?.data?.stdout || '安装失败'
+      ElMessage.error(/password|sudo/i.test(detail) ? '安装需要 sudo 密码，请在终端中手动安装 nethogs' : detail)
+      return
+    }
+    ElMessage.success('nethogs 安装成功')
+    await refreshMonitor()
+  } catch (error) {
+    ElMessage.error(error?.message || '安装 nethogs 异常')
+  } finally {
+    installingNethogs.value = false
+  }
+}
+
 function formatBytesPerSec(bps) {
   return formatBytes(bps) + '/s'
 }
 
+function formatProcessBandwidth(value) {
+  return Number.isFinite(value) ? formatBytesPerSec(value) : '—'
+}
+
 const bandwidthCurrent = computed(() => bandwidthHistory.value.length ? bandwidthHistory.value[bandwidthHistory.value.length - 1] : null)
+const bandwidthChartPoints = computed(() => {
+  const missing = Math.max(0, BANDWIDTH_MAX_POINTS - bandwidthHistory.value.length)
+  return [...Array.from({ length: missing }, () => ({ rx: 0, tx: 0, time: '' })), ...bandwidthHistory.value]
+})
 const bandwidthMax = computed(() => {
   let max = 1024
   for (const p of bandwidthHistory.value) { max = Math.max(max, p.rx, p.tx) }
@@ -2375,12 +3055,33 @@ function addTerminalTab() {
   const state = activeState.value
   state.terminalSeq += 1
   const id = createLocalTerminalId()
-  state.terminals.push({ id, shellId: '', title: `终端 ${state.terminalSeq}` })
+  state.terminals.push({ id, shellId: '', title: `终端 ${state.terminalSeq}`, remotePath: state.homePath || '', previousRemotePath: '' })
   state.activeTerminalId = id
+  loadRemoteDir(state.homePath || '.', { terminalId: id, silent: true })
 }
 
 function activateTerminal(id) {
   activeState.value.activeTerminalId = id
+  const tab = activeState.value.terminals.find((item) => item.id === id)
+  loadRemoteDir(tab?.remotePath || activeState.value.homePath || '.', { terminalId: id, silent: true })
+}
+
+function openTerminalContextMenu(event, tab) {
+  terminalContext.tab = tab
+  terminalContext.x = Math.max(8, Math.min(event.clientX, window.innerWidth - 184))
+  terminalContext.y = Math.max(8, Math.min(event.clientY, window.innerHeight - 52))
+  terminalContext.visible = true
+}
+
+async function extractTerminalToCollection() {
+  const tab = terminalContext.tab
+  terminalContext.visible = false
+  terminalContext.tab = null
+  if (!tab?.shellId) return ElMessage.warning('请先打开该终端，使 Shell 完成启动')
+  const response = await callSsh('addToCollectionTerminal', {
+    profileId: activeConnectionId.value, shellId: tab.shellId, title: tab.title, profileName: activeProfile.value?.name || '',
+  })
+  if (!response?.ok) ElMessage.error(response?.error || '加入集合终端失败')
 }
 
 async function closeTerminalTab(id) {
@@ -2391,16 +3092,143 @@ async function closeTerminalTab(id) {
   if (index >= 0) state.terminals.splice(index, 1)
   if (state.terminals.length === 0) {
     const nextId = createLocalTerminalId()
-    state.terminals.push({ id: nextId, shellId: '', title: '终端 1' })
+    state.terminals.push({ id: nextId, shellId: '', title: '终端 1', remotePath: state.homePath || '', previousRemotePath: '' })
     state.terminalSeq = 1
   }
-  if (state.activeTerminalId === id) state.activeTerminalId = state.terminals[Math.max(0, index - 1)]?.id || state.terminals[0].id
+  if (state.activeTerminalId === id) {
+    state.activeTerminalId = state.terminals[Math.max(0, index - 1)]?.id || state.terminals[0].id
+    const nextTab = state.terminals.find((tab) => tab.id === state.activeTerminalId)
+    loadRemoteDir(nextTab?.remotePath || state.homePath || '.', { terminalId: nextTab?.id, silent: true })
+  }
 }
 
 function disposeTerminal() {
+  terminalResizeObserver?.disconnect()
+  terminalResizeObserver = null
+  if (terminalResizeFrame) cancelAnimationFrame(terminalResizeFrame)
+  terminalResizeFrame = 0
   activeTerminal.value?.dispose()
   activeTerminal.value = null
+  terminalFitAddon = null
   mountedTerminalKey.value = ''
+}
+
+function resizeTerminalToHost(terminal = activeTerminal.value, terminalTab = activeTerminalTab.value, notifyRemote = false) {
+  const host = terminalHost.value
+  if (!terminal || !terminalFitAddon || !host || !host.isConnected || host.clientWidth < 100 || host.clientHeight < 80) return false
+  const dimensions = terminalFitAddon.proposeDimensions()
+  if (!dimensions?.cols || !dimensions?.rows) return false
+  const cols = Math.max(20, dimensions.cols)
+  const rows = Math.max(5, dimensions.rows)
+  if (terminal.cols === cols && terminal.rows === rows) return false
+  terminal.resize(cols, rows)
+  if (notifyRemote && terminalTab?.shellId) {
+    callSsh('resizeShell', { profileId: activeConnectionId.value, shellId: terminalTab.shellId, cols, rows })
+  }
+  return true
+}
+
+function scheduleTerminalResize() {
+  if (terminalResizeFrame) cancelAnimationFrame(terminalResizeFrame)
+  terminalResizeFrame = requestAnimationFrame(() => {
+    terminalResizeFrame = requestAnimationFrame(() => {
+      terminalResizeFrame = 0
+      const terminal = activeTerminal.value
+      if (!terminal || !resizeTerminalToHost(terminal, activeTerminalTab.value, true)) return
+      terminal.refresh(0, terminal.rows - 1)
+    })
+  })
+}
+
+function resolveShellCdPath(rawTarget, state, terminalTab) {
+  let target = String(rawTarget || '').trim()
+  if ((target.startsWith('"') && target.endsWith('"')) || (target.startsWith("'") && target.endsWith("'"))) {
+    target = target.slice(1, -1)
+  }
+  target = target.replace(/\\ /g, ' ')
+  if (!target || target === '~' || target === '$HOME' || target === '${HOME}') return state.homePath || '.'
+  if (target === '-') return terminalTab?.previousRemotePath || terminalTab?.remotePath || state.homePath || '.'
+  if (target.startsWith('~/')) return joinRemote(state.homePath || terminalTab?.remotePath || '/', target.slice(2))
+  if (target.startsWith('/')) return normalizeRemotePath(target)
+  return normalizeRemotePath(joinRemote(terminalTab?.remotePath || state.homePath || '/', target))
+}
+
+function trackShellInput(data, state, terminalTab, buffer) {
+  let next = buffer
+  for (const char of String(data || '')) {
+    if (char === '\u007f' || char === '\b') next = next.slice(0, -1)
+    else if (char === '\r' || char === '\n') {
+      const command = next.trim()
+      next = ''
+      const match = command.match(/^\s*cd(?:\s+--)?(?:\s+(.+?))?\s*$/)
+      if (match) {
+        const target = resolveShellCdPath(match[1], state, terminalTab)
+        window.setTimeout(() => loadRemoteDir(target, { terminalId: terminalTab?.id, silent: true }), 160)
+      }
+    } else if (char === '\u0015') next = ''
+    else if (char >= ' ' && char !== '\u007f') next += char
+  }
+  return next.slice(-2048)
+}
+
+function followOscWorkingDirectory(data, terminalTab) {
+  try {
+    const url = new URL(String(data || ''))
+    if (url.protocol !== 'file:' || !url.pathname) return true
+    const target = decodeURIComponent(url.pathname)
+    window.setTimeout(() => loadRemoteDir(target, { terminalId: terminalTab?.id, silent: true }), 40)
+  } catch { /* 部分 Shell 会发送非标准 OSC 7，忽略即可 */ }
+  return true
+}
+
+function stripTerminalControlSequences(value) {
+  return String(value || '')
+    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '')
+    .replace(/\r/g, '')
+}
+
+function trackShellOutputPath(data, terminalTab) {
+  if (!terminalTab) return
+  terminalTab.cwdOutputBuffer = `${terminalTab.cwdOutputBuffer || ''}${stripTerminalControlSequences(data)}`.slice(-4096)
+  const lines = terminalTab.cwdOutputBuffer.split('\n')
+  const tail = lines.slice(-3).join('\n')
+  const patterns = [
+    /(?:^|\n)[^@\s\n]+@[^:\s\n]+:((?:~|\/)[^\n]*?)[#$>]\s*$/,
+    /(?:^|\n)\[[^@\s\n]+@[^\s\]\n]+\s+((?:~|\/)[^\]\n]*?)\][#$>]\s*$/,
+  ]
+  const match = patterns.map((pattern) => tail.match(pattern)).find(Boolean)
+  if (!match?.[1]) return
+  const state = stateFor(activeConnectionId.value)
+  const target = resolveShellCdPath(match[1].trim(), state, terminalTab)
+  if (!target || normalizeRemotePath(target) === normalizeRemotePath(terminalTab.remotePath)) return
+  clearTimeout(terminalTab.cwdFollowTimer)
+  terminalTab.cwdFollowTimer = window.setTimeout(() => loadRemoteDir(target, { terminalId: terminalTab.id, silent: true }), 80)
+}
+
+function trackAlternateScreen(data, terminal, terminalTab, profileId) {
+  if (!terminal || !terminalTab) return
+  terminalTab.modeOutputBuffer = `${terminalTab.modeOutputBuffer || ''}${String(data || '')}`.slice(-64)
+  if (!/\x1b\[\?(?:47|1047|1049)[hl]/.test(terminalTab.modeOutputBuffer)) return
+  terminalTab.modeOutputBuffer = ''
+  clearTimeout(terminalTab.modeSyncTimer)
+  terminalTab.modeSyncTimer = window.setTimeout(async () => {
+    if (activeTerminal.value !== terminal || activeTerminalTab.value?.id !== terminalTab.id) return
+    await nextTick()
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    if (activeTerminal.value !== terminal) return
+    resizeTerminalToHost(terminal, terminalTab)
+    if (profileId && terminalTab.shellId) {
+      await callSsh('resizeShell', {
+        profileId,
+        shellId: terminalTab.shellId,
+        cols: terminal.cols,
+        rows: terminal.rows,
+      })
+    }
+    terminal.refresh(0, terminal.rows - 1)
+    terminal.focus()
+  }, 60)
 }
 
 async function mountTerminal() {
@@ -2420,7 +3248,11 @@ async function mountTerminal() {
     cols: 110,
     theme: { background: '#0f172a', foreground: '#e5e7eb', cursor: '#f8fafc' },
   })
+  terminalFitAddon = new FitAddon()
+  terminal.loadAddon(terminalFitAddon)
+  terminal.parser.registerOscHandler(7, (data) => followOscWorkingDirectory(data, terminalTab))
   terminal.open(terminalHost.value)
+  resizeTerminalToHost(terminal, terminalTab)
   terminal.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'C') {
@@ -2428,44 +3260,142 @@ async function mountTerminal() {
       if (sel) navigator.clipboard.writeText(sel)
       return false
     }
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'V') {
-      navigator.clipboard.readText().then((text) => { if (text) terminal.paste(text) })
-      return false
-    }
     return true
   })
   terminal.focus()
   activeTerminal.value = terminal
-  const response = await callSsh('startShell', { profileId: activeConnectionId.value, shellId: terminalTab.shellId, rows: 28, cols: 110 })
+  terminalResizeObserver = new ResizeObserver(scheduleTerminalResize)
+  terminalResizeObserver.observe(terminalHost.value)
+  const response = await callSsh('startShell', { profileId: activeConnectionId.value, shellId: terminalTab.shellId, rows: terminal.rows, cols: terminal.cols })
   if (!response?.ok) {
     terminal.write(`\r\n${response?.error || 'Shell 启动失败'}\r\n`)
     return
   }
   terminalTab.shellId = response.data.shellId
   mountedTerminalKey.value = `${activeConnectionId.value}:${terminalTab.shellId}`
-  terminal.onData((data) => callSsh('writeShell', { profileId: activeConnectionId.value, shellId: terminalTab.shellId, data }))
+  const shellProfileId = activeConnectionId.value
+  const shellState = stateFor(shellProfileId)
+  let shellInputBuffer = ''
+  terminal.onData((data) => {
+    shellInputBuffer = trackShellInput(data, shellState, terminalTab, shellInputBuffer)
+    callSsh('writeShell', { profileId: shellProfileId, shellId: terminalTab.shellId, data })
+  })
   if (response.data?.buffer) terminal.write(response.data.buffer)
+  if (!terminalTab.remotePath) loadRemoteDir('.', { terminalId: terminalTab.id, silent: true })
 }
 
 async function restartShell() {
   const tab = activeTerminalTab.value
   if (!activeConnectionId.value || !tab) return
-  if (tab.shellId) await callSsh('stopShell', { profileId: activeConnectionId.value, shellId: tab.shellId })
+  const profileId = activeConnectionId.value
+  const reconnectResponse = await callSsh('connect', profileId)
+  if (!reconnectResponse?.ok) {
+    ElMessage.error(reconnectResponse?.error || 'SSH 重连失败')
+    return
+  }
+  if (tab.shellId) await callSsh('stopShell', { profileId, shellId: tab.shellId })
   tab.shellId = ''
   disposeTerminal()
   await mountTerminal()
 }
 
-function clearTerminal() {
-  activeTerminal.value?.clear()
+async function resetTerminalDisplay() {
+  if (resettingTerminal.value) return
+  const host = terminalHost.value
+  const terminal = activeTerminal.value
+  const terminalTab = activeTerminalTab.value
+  const profileId = activeConnectionId.value
+  if (!host || !terminal) return
+
+  resettingTerminal.value = true
+  try {
+    const activeElement = terminal.element
+    const roots = [...host.querySelectorAll(':scope > .xterm')]
+    for (const element of roots) {
+      if (element !== activeElement) element.remove()
+    }
+    for (const element of [...host.children]) {
+      if (element !== activeElement) element.remove()
+    }
+
+    const structureInvalid = !activeElement
+      || !host.contains(activeElement)
+      || !activeElement.querySelector('.xterm-screen')
+      || !activeElement.querySelector('.xterm-viewport')
+
+    if (structureInvalid) {
+      disposeTerminal()
+      host.replaceChildren()
+      await mountTerminal()
+      return
+    }
+
+    await nextTick()
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    if (activeTerminal.value !== terminal) return
+    resizeTerminalToHost(terminal, terminalTab)
+    if (profileId && terminalTab?.shellId) {
+      await callSsh('resizeShell', {
+        profileId,
+        shellId: terminalTab.shellId,
+        cols: terminal.cols,
+        rows: terminal.rows,
+      })
+    }
+    terminal.refresh(0, terminal.rows - 1)
+    terminal.scrollToBottom()
+    terminal.focus()
+  } finally {
+    resettingTerminal.value = false
+  }
+}
+
+async function clearTerminal() {
+  const terminal = activeTerminal.value
+  const terminalTab = activeTerminalTab.value
+  const profileId = activeConnectionId.value
+  if (!terminal) return
+
+  terminal.clear()
+  await nextTick()
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  if (activeTerminal.value !== terminal) return
+
+  resizeTerminalToHost(terminal, terminalTab)
+  if (profileId && terminalTab?.shellId) {
+    await callSsh('resizeShell', {
+      profileId,
+      shellId: terminalTab.shellId,
+      cols: terminal.cols,
+      rows: terminal.rows,
+    })
+  }
+  terminal.refresh(0, terminal.rows - 1)
+  terminal.scrollToBottom()
+  terminal.focus()
 }
 
 /** 向当前终端发送数据 */
 function writeToTerminal(text) {
   const tab = activeTerminalTab.value
   if (!activeConnectionId.value || !tab?.shellId) { ElMessage.warning('请先连接 SSH'); return false }
+  trackShellInput(text, activeState.value, tab, '')
   callSsh('writeShell', { profileId: activeConnectionId.value, shellId: tab.shellId, data: text })
   return true
+}
+
+function followSftpPathInTerminal() {
+  const remotePath = String(activeState.value.remotePath || '').trim()
+  if (!remotePath) return ElMessage.warning('当前 SFTP 路径不可用')
+  const escapedPath = remotePath.replace(/'/g, `'"'"'`)
+  if (writeToTerminal(`cd '${escapedPath}'\r`)) {
+    activeTerminal.value?.focus()
+  }
+}
+
+async function copyRemotePath() {
+  const remotePath = String(activeState.value.remotePath || '/').trim() || '/'
+  await copyText(remotePath, '远程路径已复制')
 }
 
 /** 快捷输入：发送内容到终端 */
@@ -2476,21 +3406,96 @@ function sendQuickInput() {
   if (writeToTerminal(text)) quickInputText.value = ''
 }
 
+function onToolbarTabChange(tabName) {
+  if (tabName === 'tmux') loadTmuxSessions()
+}
+
+async function loadTmuxSessions() {
+  if (!activeConnectionId.value || tmuxLoading.value) return
+  tmuxLoading.value = true
+  tmuxError.value = ''
+  try {
+    const command = "command -v tmux >/dev/null 2>&1 || { echo '__RANPAK_TMUX_MISSING__' >&2; exit 127; }; tmux list-sessions -F '#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_created_string}'"
+    const response = await callSsh('exec', activeConnectionId.value, command)
+    if (!response?.ok) {
+      tmuxError.value = response?.error || '获取 tmux 会话失败'
+      return
+    }
+    const result = response.data || {}
+    if (result.code === 127 || String(result.stderr || '').includes('__RANPAK_TMUX_MISSING__')) {
+      tmuxError.value = '当前服务器未安装 tmux'
+      tmuxSessions.value = []
+      return
+    }
+    const stderr = String(result.stderr || '')
+    if (result.code !== 0 && !/no server running|no sessions/i.test(stderr)) {
+      tmuxError.value = stderr.trim() || `获取 tmux 会话失败（退出码 ${result.code}）`
+      return
+    }
+    tmuxSessions.value = String(result.stdout || '').split(/\r?\n/).filter(Boolean).map((line) => {
+      const [name, windows, attached, created] = line.split('\t')
+      return { name, windows: Number(windows) || 0, attached: Number(attached) || 0, created: created || '' }
+    })
+  } finally {
+    tmuxLoading.value = false
+  }
+}
+
+async function createTmuxSession() {
+  const result = await ElMessageBox.prompt('请输入 tmux 会话名称', '新建 tmux 会话', {
+    inputPlaceholder: '例如 deploy',
+    inputPattern: /^[A-Za-z0-9_.-]+$/,
+    inputErrorMessage: '仅支持字母、数字、下划线、点和短横线',
+  }).catch(() => null)
+  const name = String(result?.value || '').trim()
+  if (!name) return
+  writeToTerminal(`[ -n "$TMUX" ] && { tmux has-session -t ${name} 2>/dev/null || tmux new-session -d -s ${name}; tmux switch-client -t ${name}; } || tmux new-session -A -s ${name}\n`)
+  window.setTimeout(loadTmuxSessions, 500)
+}
+
+function enterTmuxSession(name) {
+  if (!/^[A-Za-z0-9_.-]+$/.test(name)) return ElMessage.error('tmux 会话名称不安全，无法进入')
+  writeToTerminal(`[ -n "$TMUX" ] && tmux switch-client -t ${name} || tmux attach-session -t ${name}\n`)
+  window.setTimeout(loadTmuxSessions, 500)
+}
+
 /** 预设指令：构建树形节点列表 */
 const presetGroupOptions = computed(() => presetCommands.value.filter((c) => c.type === 'group'))
 const presetTreeNodes = computed(() => buildPresetTree('', 0))
-function buildPresetTree(parentId = '', depth = 0) {
+const presetCommandCount = computed(() => presetCommands.value.filter((c) => c.type !== 'group').length)
+const presetGroupCount = computed(() => presetCommands.value.filter((c) => c.type === 'group').length)
+const presetVisibleNodes = computed(() => {
+  const query = presetSearch.value.trim().toLowerCase()
+  if (!query) return presetTreeNodes.value
+  const visibleIds = new Set()
+  const visit = (parentId = '') => {
+    let branchMatches = false
+    for (const item of presetCommands.value.filter((c) => (c.parentId || '') === parentId)) {
+      const childMatches = item.type === 'group' ? visit(item.id) : false
+      const selfMatches = [item.name, item.command, item.remark].some((value) => String(value || '').toLowerCase().includes(query))
+      if (selfMatches || childMatches) { visibleIds.add(item.id); branchMatches = true }
+    }
+    return branchMatches
+  }
+  visit('')
+  return buildPresetTree('', 0, visibleIds, true)
+})
+function buildPresetTree(parentId = '', depth = 0, visibleIds = null, expandAll = false) {
   const nodes = []
   const children = presetCommands.value
     .filter((c) => (c.parentId || '') === parentId)
+    .filter((c) => !visibleIds || visibleIds.has(c.id))
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
   for (const child of children) {
     nodes.push({ ...child, depth })
-    if (child.type === 'group' && presetExpandedIds.value.has(child.id)) {
-      nodes.push(...buildPresetTree(child.id, depth + 1))
+    if (child.type === 'group' && (expandAll || presetExpandedIds.value.has(child.id))) {
+      nodes.push(...buildPresetTree(child.id, depth + 1, visibleIds, expandAll))
     }
   }
   return nodes
+}
+function presetGroupChildCount(id) {
+  return presetCommands.value.filter((item) => (item.parentId || '') === id).length
 }
 function togglePresetGroup(id) {
   if (presetExpandedIds.value.has(id)) presetExpandedIds.value.delete(id)
@@ -2500,6 +3505,20 @@ function togglePresetGroup(id) {
 async function loadPresetCommands() {
   const res = await callSsh('listPresetCommands')
   if (res?.ok) presetCommands.value = res.data || []
+}
+
+async function importPresetCommands() {
+  const res = await callSsh('importPresetCommandsFromFile')
+  if (!res?.ok) { ElMessage.error(res?.error || '导入失败'); return }
+  if (!res.data) return
+  ElMessage.success(`已导入 ${res.data.imported} 条预设指令`)
+  await loadPresetCommands()
+}
+
+async function exportPresetCommands() {
+  const res = await callSsh('exportPresetCommandsToFile')
+  if (!res?.ok) { ElMessage.error(res?.error || '导出失败'); return }
+  if (res.data) ElMessage.success('预设指令已导出')
 }
 
 function parsePresetParams(params) {
@@ -2639,33 +3658,111 @@ function parentRemote(value) {
   return normalized.slice(0, index)
 }
 
-async function loadRemoteDir() {
-  if (!activeConnectionId.value) return
-  activeState.value.loadingDir = true
+function normalizeRemotePath(value) {
+  const source = String(value || '/').replace(/\\/g, '/')
+  const absolute = source.startsWith('/')
+  const parts = []
+  for (const part of source.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') parts.pop()
+    else parts.push(part)
+  }
+  return `${absolute ? '/' : ''}${parts.join('/')}` || (absolute ? '/' : '.')
+}
+
+async function loadRemoteDir(targetPath = null, { silent = false, terminalId = activeState.value.activeTerminalId } = {}) {
+  const profileId = activeConnectionId.value
+  if (!profileId) return false
+  const state = stateFor(profileId)
+  const terminalTab = state.terminals.find((tab) => tab.id === terminalId)
+  // Vue event handlers receive the DOM event as their first argument when the
+  // function is referenced directly. Only strings are valid remote paths.
+  const explicitPath = typeof targetPath === 'string' ? targetPath.trim() : ''
+  const requestedPath = explicitPath || state.remotePath || terminalTab?.remotePath || state.homePath || '.'
+  state.loadingDir = true
   try {
     const response = await callSsh('listDir', {
-      profileId: activeConnectionId.value,
-      remotePath: activeState.value.remotePath || '.',
+      profileId,
+      remotePath: requestedPath,
     })
     if (!response?.ok) {
-      ElMessage.error(response?.error || '读取目录失败')
-      return
+      if (!silent) ElMessage.error(response?.error || '读取目录失败')
+      return false
     }
-    activeState.value.remotePath = response.data.remotePath || activeState.value.remotePath || '/'
-    activeState.value.remoteFiles = (response.data.items || []).filter((item) => !['.', '..'].includes(item.name))
+    if (activeConnectionId.value !== profileId) return false
+    const resolvedPath = response.data.remotePath || requestedPath || '/'
+    if (!state.homePath && requestedPath === '.') state.homePath = resolvedPath
+    if (terminalTab) {
+      if (terminalTab.remotePath && terminalTab.remotePath !== resolvedPath) terminalTab.previousRemotePath = terminalTab.remotePath
+      terminalTab.remotePath = resolvedPath
+    }
+    if (state.activeTerminalId !== terminalId) return true
+    if (state.remotePath && state.remotePath !== resolvedPath) state.previousRemotePath = state.remotePath
+    state.remotePath = resolvedPath
+    state.remoteFiles = (response.data.items || []).filter((item) => !['.', '..'].includes(item.name))
+    return true
   } finally {
-    activeState.value.loadingDir = false
+    state.loadingDir = false
   }
 }
 
 async function enterDir(name) {
-  activeState.value.remotePath = joinRemote(activeState.value.remotePath, name)
-  await loadRemoteDir()
+  await loadRemoteDir(joinRemote(activeState.value.remotePath, name))
 }
 
 async function goUp() {
-  activeState.value.remotePath = parentRemote(activeState.value.remotePath)
-  await loadRemoteDir()
+  await loadRemoteDir(parentRemote(activeState.value.remotePath))
+}
+
+function openMiniSftpMenu(event, row) {
+  const menuWidth = 176
+  const menuHeight = row ? 252 : 210
+  miniSftpMenu.row = row
+  miniSftpMenu.x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8))
+  miniSftpMenu.y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8))
+  miniSftpMenu.visible = true
+}
+
+async function editMiniSftpPath() {
+  const result = await ElMessageBox.prompt('输入远程目录路径', '打开路径', {
+    inputValue: activeState.value.remotePath || '/',
+  }).catch(() => null)
+  const path = String(result?.value || '').trim()
+  if (path) await loadRemoteDir(path)
+}
+
+function onMiniSftpDragLeave(event) {
+  if (miniSftpRef.value?.contains(event.relatedTarget)) return
+  miniSftpDragOver.value = false
+}
+
+function onMiniSftpDrop(event) {
+  miniSftpDragOver.value = false
+  const files = event.dataTransfer?.files
+  if (!files?.length) return
+  for (const file of files) {
+    const localPath = window.electronAPI?.getPathForFile?.(file) || file.path || ''
+    if (localPath) enqueueUpload(localPath)
+  }
+}
+
+async function runMiniSftpAction(action) {
+  const row = miniSftpMenu.row
+  miniSftpMenu.visible = false
+  miniSftpMenu.row = null
+  if (action === 'open' && row) return enterDir(row.name)
+  if (action === 'edit' && row) return openFileEditor(row)
+  if (action === 'extract' && row) return openExtractDialog(row)
+  if (action === 'compress' && row) return openCompressDialog(row)
+  if (action === 'download' && row) return row.isDirectory ? downloadDir(row) : downloadFile(row)
+  if (action === 'rename' && row) return renameRemote(row)
+  if (action === 'delete' && row) return deleteRemote(row)
+  if (action === 'up') return goUp()
+  if (action === 'refresh') return loadRemoteDir()
+  if (action === 'path') return editMiniSftpPath()
+  if (action === 'mkdir') return createRemoteDir()
+  if (action === 'new-file') return createRemoteFile()
+  if (action === 'upload') return uploadFile()
 }
 
 async function createRemoteDir() {
@@ -2678,6 +3775,28 @@ async function createRemoteDir() {
     return
   }
   await loadRemoteDir()
+}
+
+async function createRemoteFile() {
+  const result = await ElMessageBox.prompt('输入文件名', '新建文件', {
+    inputPlaceholder: '例如 index.html',
+  }).catch(() => null)
+  const fileName = String(result?.value || '').trim()
+  if (!fileName) return
+  if (fileName === '.' || fileName === '..' || /[\\/]/.test(fileName)) {
+    return ElMessage.warning('文件名不能包含路径分隔符')
+  }
+  if (activeState.value.remoteFiles.some((item) => item.name === fileName)) {
+    return ElMessage.warning('当前目录已存在同名文件或文件夹')
+  }
+  const response = await callSsh('writeRemoteFile', {
+    profileId: activeConnectionId.value,
+    remotePath: joinRemote(activeState.value.remotePath, fileName),
+    content: '',
+  })
+  if (!response?.ok) return ElMessage.error(response?.error || '新建文件失败')
+  await loadRemoteDir()
+  ElMessage.success('文件已创建')
 }
 
 async function uploadFile() {
@@ -2911,9 +4030,26 @@ async function renameRemote(row) {
 }
 
 async function deleteRemote(row) {
-  const confirmed = await ElMessageBox.confirm(`确定删除 ${row.name}？目录仅支持删除空目录。`, '删除远程文件', { type: 'warning' }).catch(() => false)
+  const isDirectory = Boolean(row.isDirectory)
+  const confirmed = await ElMessageBox.confirm(
+    `确定删除“${row.name}”${isDirectory ? '文件夹' : '文件'}？`,
+    '删除远程文件',
+    { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+  ).catch(() => false)
   if (!confirmed) return
-  const response = await callSsh('delete', { profileId: activeConnectionId.value, remotePath: joinRemote(activeState.value.remotePath, row.name) })
+  if (isDirectory) {
+    const recursiveConfirmed = await ElMessageBox.confirm(
+      `文件夹“${row.name}”可能包含文件。继续将永久删除其中的所有内容，此操作不可撤销。`,
+      '确认递归删除',
+      { type: 'error', confirmButtonText: '删除文件夹及全部内容', cancelButtonText: '取消' },
+    ).catch(() => false)
+    if (!recursiveConfirmed) return
+  }
+  const response = await callSsh('delete', {
+    profileId: activeConnectionId.value,
+    remotePath: joinRemote(activeState.value.remotePath, row.name),
+    recursive: isDirectory,
+  })
   if (!response?.ok) {
     ElMessage.error(response?.error || '删除失败')
     return
@@ -2924,30 +4060,21 @@ async function deleteRemote(row) {
 async function openFileEditor(row) {
   if (row.isDirectory) return
   const remotePath = joinRemote(activeState.value.remotePath, row.name)
-  fileEditorPath.value = remotePath
-  fileEditorContent.value = ''
-  fileEditorSize.value = 0
-  fileEditorLoading.value = true
-  fileEditorVisible.value = true
-  try {
-    const res = await callSsh('readRemoteFile', { profileId: activeConnectionId.value, remotePath })
-    if (!res?.ok) { ElMessage.error(res?.error || '读取文件失败'); fileEditorVisible.value = false; return }
-    fileEditorContent.value = res.data.content
-    fileEditorSize.value = res.data.size || 0
-  } catch (e) { ElMessage.error('读取文件异常'); fileEditorVisible.value = false }
-  finally { fileEditorLoading.value = false }
-}
-
-async function saveFileEditor() {
-  fileEditorSaving.value = true
-  try {
-    const res = await callSsh('writeRemoteFile', { profileId: activeConnectionId.value, remotePath: fileEditorPath.value, content: fileEditorContent.value })
-    if (!res?.ok) { ElMessage.error(res?.error || '保存失败'); return }
-    ElMessage.success('文件已保存')
-    fileEditorVisible.value = false
-    await loadRemoteDir()
-  } catch { ElMessage.error('保存文件异常') }
-  finally { fileEditorSaving.value = false }
+  const inspection = await callSsh('inspectRemoteFile', { profileId: activeConnectionId.value, remotePath })
+  if (!inspection?.ok) {
+    ElMessage.error(inspection?.error || '检测文件类型失败')
+    return
+  }
+  if (inspection.data?.binary) {
+    const confirmed = await ElMessageBox.confirm(
+      `“${row.name}”可能是二进制文件。使用文本编辑器打开可能显示乱码，保存还可能损坏文件，是否仍要打开？`,
+      '检测到二进制文件',
+      { type: 'warning', confirmButtonText: '仍然打开', cancelButtonText: '取消' },
+    ).catch(() => false)
+    if (!confirmed) return
+  }
+  const response = await callSsh('openFileEditor', { profileId: activeConnectionId.value, remotePath })
+  if (!response?.ok) ElMessage.error(response?.error || '打开文件编辑窗口失败')
 }
 
 const ARCHIVE_EXTENSIONS = ['.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tar.xz', '.txz', '.tar.zst', '.tar', '.zip', '.gz', '.bz2', '.xz', '.7z', '.rar']
@@ -3286,6 +4413,54 @@ function formatDate(value) {
 .session-add {
   box-shadow: 0 12px 26px rgba(37, 99, 235, 0.20);
 }
+.connection-context-menu {
+  position: fixed;
+  z-index: 5000;
+  width: 202px;
+  overflow: hidden;
+  border: 1px solid rgba(203, 213, 225, .9);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .98);
+  padding: 6px;
+  box-shadow: 0 18px 45px rgba(15, 23, 42, .2);
+  backdrop-filter: blur(12px);
+}
+.connection-context-menu button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 9px 10px;
+  color: #334155;
+  font-size: 13px;
+  text-align: left;
+}
+.connection-context-menu button:hover { background: #eff6ff; color: #1d4ed8; }
+.connection-context-menu button span {
+  display: inline-flex;
+  width: 28px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 10px;
+  font-weight: 700;
+}
+.quick-dns-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  padding: 11px 12px;
+}
+.quick-dns-preview span { border-radius: 6px; background: #dbeafe; padding: 3px 8px; color: #1d4ed8; font-weight: 700; }
+.quick-dns-preview code { overflow-wrap: anywhere; color: #334155; }
 .history-card,
 .saved-profile {
   display: grid;
@@ -3430,6 +4605,12 @@ function formatDate(value) {
   color: #1d4ed8;
   box-shadow: 0 8px 18px rgba(37,99,235,.08);
   transform: translateX(1px);
+}
+.tree-node.is-multi-selected {
+  border-color: rgba(22,163,74,.34);
+  background: rgba(240,253,244,.94);
+  color: #15803d;
+  box-shadow: inset 3px 0 0 #22c55e;
 }
 .tree-node.drag-over {
   border-color: rgba(37,99,235,.7);
@@ -3660,7 +4841,18 @@ function formatDate(value) {
   border-style: dashed;
   background: rgba(239,246,255,.72);
 }
+.terminal-sftp-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 292px;
+  align-items: stretch;
+  gap: 12px;
+  min-width: 0;
+}
 .terminal-frame {
+  display: flex;
+  flex-direction: column;
+  height: 556px;
+  min-width: 0;
   overflow: hidden;
   border: 1px solid rgba(30, 41, 59, 0.86);
   border-radius: 16px;
@@ -3691,35 +4883,149 @@ function formatDate(value) {
   font-weight: 600;
 }
 .terminal-host {
-  min-height: 520px;
+  box-sizing: border-box;
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  max-height: none;
   overflow: hidden;
   background: #0f172a;
   padding: 10px;
+}
+.terminal-host :deep(.xterm) {
+  height: 100%;
+}
+.mini-sftp {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: 556px;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #dbe4f0;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 18px 38px rgba(15, 23, 42, .08);
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+.mini-sftp.is-drag-over { border-color: #409eff; box-shadow: 0 0 0 3px rgba(64,158,255,.14), 0 18px 38px rgba(15,23,42,.08); }
+.mini-sftp-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 40px; flex: 0 0 40px; padding: 0 8px 0 12px; border-bottom: 1px solid #edf1f7; background: linear-gradient(180deg,#f8fafc,#f1f5f9); }
+.mini-sftp-title { display: inline-flex; align-items: center; gap: 6px; color: #334155; font-size: 12px; font-weight: 700; }
+.mini-sftp-loading { color: #409eff; font-size: 11px; }
+.mini-sftp-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; }
+.mini-sftp-head-actions button { display: inline-grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; padding: 0; color: #64748b; font-size: 15px; cursor: pointer; }
+.mini-sftp-head-actions button:hover { background: #e0ecff; color: #2563eb; }
+.mini-sftp-path-bar { display: flex; align-items: stretch; flex: 0 0 auto; min-width: 0; border-bottom: 1px solid #edf1f7; background: #fff; }
+.mini-sftp-path { flex: 1; min-width: 0; overflow: hidden; border: 0; background: transparent; padding: 9px 5px 9px 12px; color: #64748b; font: 11px/1.25 Consolas, monospace; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
+.mini-sftp-copy-path { display: grid; place-items: center; flex: 0 0 34px; width: 34px; border: 0; background: transparent; color: #94a3b8; font-size: 14px; cursor: pointer; }
+.mini-sftp-copy-path:hover { background: #eff6ff; color: #2563eb; }
+.mini-sftp-files { flex: 1; min-height: 0; overflow: auto; padding: 6px; }
+.mini-sftp-row { display: grid; grid-template-columns: 18px minmax(0,1fr) auto; align-items: center; gap: 7px; width: 100%; border: 0; border-radius: 8px; background: transparent; padding: 7px 8px; color: #334155; text-align: left; cursor: default; }
+.mini-sftp-row:hover { background: #eff6ff; color: #2563eb; }
+.mini-sftp-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.mini-sftp-row small { color: #94a3b8; font-size: 10px; }
+.mini-sftp-empty { padding: 52px 12px; color: #94a3b8; font-size: 12px; line-height: 1.8; text-align: center; }
+.mini-sftp-drop-hint { position: absolute; inset: 0; z-index: 3; display: grid; place-content: center; justify-items: center; gap: 10px; background: rgba(239,246,255,.94); color: #2563eb; font-size: 13px; line-height: 1.55; text-align: center; pointer-events: none; }
+.mini-sftp-drop-hint .el-icon { font-size: 30px; }
+.mini-sftp-context-menu { position: fixed; z-index: 5000; width: 168px; border: 1px solid #e2e8f0; border-radius: 10px; background: rgba(255,255,255,.98); padding: 5px; box-shadow: 0 16px 42px rgba(15,23,42,.18); }
+.mini-sftp-context-menu button { display: block; width: 100%; border: 0; border-radius: 7px; background: transparent; padding: 8px 10px; color: #334155; font-size: 12px; text-align: left; cursor: pointer; }
+.mini-sftp-context-menu button:hover { background: #eff6ff; color: #2563eb; }
+.mini-sftp-context-menu button.is-danger { color: #ef4444; }
+@media (max-width: 1180px) {
+  .terminal-sftp-layout { grid-template-columns: minmax(0, 1fr) 250px; }
 }
 .terminal-toolbar {
   border-top: 1px solid #e5e7eb;
   background: #f8fafc;
 }
-.toolbar-toggle {
-  display: flex; align-items: center; justify-content: center;
-  padding: 4px; cursor: pointer; font-size: 12px; color: #6b7280; user-select: none;
-}
-.toolbar-toggle:hover { background: #f1f5f9; }
 .toolbar-body { padding: 8px 12px; }
 .toolbar-tabs :deep(.el-tabs__header) { margin-bottom: 8px; }
 .toolbar-section { min-height: 80px; }
-.preset-tree { max-height: 260px; overflow-y: auto; }
-.preset-node { display: flex; align-items: center; gap: 4px; padding: 3px 4px; border-radius: 4px; }
-.preset-node:hover { background: #f1f5f9; }
-.preset-group-btn { display: inline-flex; align-items: center; gap: 4px; background: none; border: none; cursor: pointer; padding: 2px 4px; }
-.preset-cmd-name { font-size: 13px; white-space: nowrap; }
-.preset-cmd-text { max-width: 200px; }
+.tmux-workspace { display: grid; gap: 10px; padding: 4px 2px 8px; }
+.tmux-toolbar-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.tmux-toolbar-head > div:first-child { display: grid; gap: 2px; }
+.tmux-toolbar-head small, .tmux-session-copy small { color: #64748b; font-size: 12px; }
+.tmux-session-list { display: grid; gap: 8px; max-height: 230px; overflow: auto; }
+.tmux-session-row { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; }
+.tmux-session-copy { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.tmux-session-copy strong, .tmux-session-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tmux-status-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+.tmux-status-dot.is-attached { background: #10b981; box-shadow: 0 0 0 3px rgba(16,185,129,.13); }
+.preset-workspace { padding: 4px 2px 8px; }
+.preset-toolbar-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.preset-heading { display: flex; align-items: center; gap: 10px; min-width: 150px; }
+.preset-heading > span:last-child { display: flex; flex-direction: column; line-height: 1.25; }
+.preset-heading strong { color: #172033; font-size: 15px; }
+.preset-heading small { margin-top: 3px; color: #94a3b8; font-size: 11px; }
+.preset-heading-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; color: #fff; font-size: 18px; background: linear-gradient(135deg, #6366f1, #8b5cf6); box-shadow: 0 7px 18px rgba(99, 102, 241, .25); }
+.preset-head-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.preset-head-actions :deep(.el-button) { margin-left: 0; border-radius: 9px; }
+.preset-search { margin-bottom: 12px; }
+.preset-search :deep(.el-input__wrapper) { border-radius: 11px; box-shadow: 0 0 0 1px #e2e8f0 inset; background: rgba(255, 255, 255, .88); }
+.preset-search :deep(.el-input__wrapper.is-focus) { box-shadow: 0 0 0 1px #818cf8 inset, 0 4px 14px rgba(99, 102, 241, .1); }
+.preset-tree { max-height: 390px; overflow-y: auto; padding: 2px 5px 6px 2px; scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+.preset-node { --indent: calc(var(--preset-depth) * 22px); position: relative; display: flex; align-items: center; gap: 10px; margin: 6px 2px 6px var(--indent); border: 1px solid transparent; border-radius: 13px; transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease, background .18s ease; }
+.preset-node.is-nested::before { content: ''; position: absolute; left: -13px; top: -8px; bottom: -8px; width: 1px; background: linear-gradient(#e2e8f0, #c7d2fe, #e2e8f0); }
+.preset-node.is-group { min-height: 46px; padding: 6px 8px; background: linear-gradient(100deg, #f8fafc, #f5f3ff); border-color: #e9e7ff; }
+.preset-node.is-group:hover { border-color: #c7d2fe; box-shadow: 0 6px 18px rgba(99, 102, 241, .08); }
+.preset-node.is-command { min-height: 62px; padding: 10px 10px 10px 12px; background: #fff; border-color: #e8edf4; box-shadow: 0 2px 8px rgba(15, 23, 42, .035); }
+.preset-node.is-command:hover { z-index: 1; transform: translateY(-1px); border-color: #c7d2fe; box-shadow: 0 9px 24px rgba(79, 70, 229, .1); }
+.preset-group-btn { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; color: #334155; background: none; border: 0; cursor: pointer; padding: 0; text-align: left; }
+.preset-chevron { display: grid; place-items: center; color: #94a3b8; transition: transform .2s ease; }
+.preset-chevron.is-open { transform: rotate(90deg); color: #6366f1; }
+.preset-type-icon { display: grid; place-items: center; flex: 0 0 auto; width: 31px; height: 31px; border-radius: 9px; }
+.preset-type-icon.group { color: #7c3aed; background: #ede9fe; font-size: 16px; }
+.preset-type-icon.command { color: #059669; background: #ecfdf5; font: 700 14px/1 Consolas, monospace; }
+.preset-group-copy { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.preset-group-copy strong { overflow: hidden; color: #334155; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.preset-group-copy small { flex: 0 0 auto; color: #a1aab8; font-size: 10px; }
+.preset-command-body { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
+.preset-command-title { display: flex; align-items: center; gap: 7px; }
+.preset-command-title strong { overflow: hidden; color: #1e293b; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.preset-param-count { flex: 0 0 auto; padding: 2px 6px; border-radius: 999px; color: #7c3aed; font-size: 9px; background: #f3e8ff; }
+.preset-command-body code { overflow: hidden; color: #64748b; font: 11px/1.45 "Cascadia Code", Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.preset-command-body > small { overflow: hidden; color: #a1aab8; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.preset-row-actions { display: flex; align-items: center; gap: 1px; flex: 0 0 auto; opacity: .48; transition: opacity .18s ease; }
+.preset-node:hover .preset-row-actions { opacity: 1; }
+.preset-row-actions :deep(.el-button) { margin-left: 0; width: 28px; height: 28px; }
+.command-actions :deep(.el-button--primary) { box-shadow: 0 5px 12px rgba(64, 158, 255, .22); }
+.preset-empty { display: flex; align-items: center; flex-direction: column; padding: 34px 16px; color: #94a3b8; text-align: center; }
+.preset-empty > span { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 9px; border-radius: 14px; color: #8b5cf6; font-size: 20px; background: #f3e8ff; }
+.preset-empty strong { color: #64748b; font-size: 13px; }
+.preset-empty small { margin-top: 4px; font-size: 11px; }
+@media (max-width: 780px) {
+  .preset-toolbar-head { align-items: flex-start; flex-direction: column; }
+  .preset-head-actions { justify-content: flex-start; }
+  .preset-node { --indent: calc(var(--preset-depth) * 12px); }
+  .preset-row-actions { opacity: 1; }
+}
 .preset-params-area { width: 100%; }
 .preset-params-tags { display: flex; flex-wrap: wrap; min-height: 28px; }
 .file-editor-textarea :deep(textarea) { font-family: Consolas, "Cascadia Mono", "Liberation Mono", monospace; font-size: 13px; line-height: 1.6; }
 .monitor-panel { min-height: 400px; }
-.monitor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+.monitor-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 320px;
+  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 8px;
+  scrollbar-gutter: stable;
+}
 .monitor-card { background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px 16px; }
+.monitor-summary-card {
+  width: 320px;
+  height: 220px;
+  overflow: auto;
+}
+.bandwidth-card {
+  width: min(652px, 100%);
+  height: 230px;
+  overflow: hidden;
+}
+.monitor-panel :deep(.el-progress-bar__inner) { transition: none !important; }
 .monitor-card-title { font-size: 13px; font-weight: 600; color: #374151; margin-bottom: 10px; }
 .monitor-kv { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #6b7280; padding: 3px 0; }
 .monitor-kv strong { color: #1f2937; font-weight: 500; text-align: right; max-width: 65%; word-break: break-all; }
@@ -3731,7 +5037,7 @@ function formatDate(value) {
 .bandwidth-y-labels { display: flex; flex-direction: column; justify-content: space-between; width: 70px; text-align: right; font-size: 10px; color: #9ca3af; padding-right: 6px; }
 .bandwidth-bars { display: flex; align-items: flex-end; gap: 2px; flex: 1; border-bottom: 1px solid #e5e7eb; border-left: 1px solid #e5e7eb; padding: 0 2px; }
 .bandwidth-bar-group { display: flex; gap: 1px; flex: 1; align-items: flex-end; height: 100%; min-width: 0; }
-.bandwidth-bar { flex: 1; min-width: 0; border-radius: 2px 2px 0 0; transition: height 0.3s ease; }
+.bandwidth-bar { flex: 1; min-width: 0; border-radius: 2px 2px 0 0; transition: none; }
 .bandwidth-bar-rx { background: #60a5fa; }
 .bandwidth-bar-tx { background: #4ade80; }
 .sftp-action-bar { display: flex; align-items: center;gap: 4px; }

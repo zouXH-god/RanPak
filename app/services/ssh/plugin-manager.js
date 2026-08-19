@@ -24,10 +24,13 @@ function getPluginsDir() {
 }
 
 function getBundledPluginsDir() {
+    const devPath = path.join(PROJECT_ROOT, "plugins");
+    if (!process.resourcesPath && fs.existsSync(devPath)) return devPath;
+    const packagedPath = process.resourcesPath ? path.join(process.resourcesPath, "plugins") : "";
+    if (packagedPath && fs.existsSync(packagedPath)) return packagedPath;
+    if (fs.existsSync(devPath)) return devPath;
     const bundled = path.join(APP_ROOT, "bundled-plugins");
     if (fs.existsSync(bundled)) return bundled;
-    const devPath = path.join(PROJECT_ROOT, "plugins");
-    if (fs.existsSync(devPath)) return devPath;
     return null;
 }
 

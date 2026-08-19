@@ -165,11 +165,13 @@ function createApiApp() {
     }));
 
     app.put("/api/files/rename", asyncRoute(async (req, res) => {
+        const input = Object.keys(req.body || {}).length ? req.body : req.query;
         sendSuccess(res, await files.renameByRegex(
-            req.query.dir_path,
-            req.query.regex,
-            req.query.new_name,
-            String(req.query.only_file ?? "true") !== "false",
+            input.dir_path,
+            input.regex,
+            input.new_name,
+            String(input.only_file ?? "true") !== "false",
+            input.selected_names,
         ));
     }));
 
@@ -230,6 +232,10 @@ function createApiApp() {
 
     app.post("/api/image/batch-upload", upload.array("files", 200), asyncRoute(async (req, res) => {
         sendSuccess(res, await image.batchProcessUploads(req.files || [], req.body));
+    }));
+
+    app.post("/api/image/metadata-clean", asyncRoute(async (req, res) => {
+        sendSuccess(res, await image.cleanMetadataBatch(req.body));
     }));
 
     app.get("/api/image/stickers", asyncRoute(async (_req, res) => {
