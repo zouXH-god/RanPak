@@ -7,6 +7,7 @@ export const featureGroups = [
     items: [
       { label: '文件管理', description: '浏览文件、批量重命名和清理目录。', icon: 'FolderOpened', to: '/files', keywords: ['file', '文件'] },
       { label: '模拟点击', description: '录制鼠标轨迹并按规则自动回放。', icon: 'Pointer', to: '/clicker', keywords: ['click', 'auto'] },
+      { label: '设备控制', description: '查看并控制同账号在线的其他电脑。', icon: 'Monitor', to: '/remote-control', keywords: ['remote', 'control', 'pc', '远程', '控制'] },
     ],
   },
   {

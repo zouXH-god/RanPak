@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"ranpak-cloud/database"
 	"ranpak-cloud/models"
+	"ranpak-cloud/services"
 	"strconv"
 	"time"
 )
@@ -119,6 +120,8 @@ func RevokeSyncV2Device(c *gin.Context) {
 		c.JSON(404, gin.H{"code": 404, "message": "设备不存在"})
 		return
 	}
+	database.DB.Model(&models.ControlDevice{}).Where("user_id=? AND device_id=?", userID, c.Param("id")).Update("revoked_at", now)
+	services.RealtimeControl.Disconnect(userID, c.Param("id"))
 	c.JSON(200, gin.H{"code": 200, "data": true})
 }
 func PushSyncV2(c *gin.Context) {

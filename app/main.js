@@ -6,12 +6,16 @@ const dns = require('dns');
 const nodeCrypto = require('crypto');
 const { ClickerRuntime } = require('./services/clicker');
 const { SshRuntime } = require('./services/ssh');
+const { SshMediaService } = require('./services/ssh-media');
+const { isWallpaperImage, prepareWindowsWallpaper, sanitizeWallpaperName, setWindowsWallpaper } = require('./services/wallpaper');
 const localCodex = require('./services/local-codex');
 const { CodexSshBridgeManager } = require('./services/codex-ssh-bridge');
 const localStore = require('./services/local-store');
 const badgeHistoryAssets = require('./services/badge-history-assets');
+const { findFileAssociation } = require('./services/file-associations');
 const syncCrypto = require('./services/sync-crypto');
 const syncV2 = require('./services/cloud-sync-v2');
+const controlAgent = require('./services/remote-control/control-agent');
 
 let win;
 let apiRuntime;
@@ -69,9 +73,12 @@ let collectionTerminalWin = null;
 const collectionTerminals = new Map();
 let clickerRuntime;
 let sshRuntime;
+let sshMediaService;
 let codexSshBridge;
 let memeProcess = null;
 let appQuitting = false;
+const systemFileIconCache = new Map();
+const systemFileAssociationCache = new Map();
 let childShortcutSignature = '';
 const registeredChildShortcuts = new Set();
 const weatherCache = new Map();
@@ -2241,9 +2248,15 @@ function getSshRuntime() {
                     if (!targetWindow.isDestroyed()) targetWindow.webContents.send('ssh:transfer-progress', payload);
                 });
             },
+            onSessionClosed: (profileId) => getSshMediaService().clearProfile(profileId),
         });
     }
     return sshRuntime;
+}
+
+function getSshMediaService() {
+    if (!sshMediaService) sshMediaService = new SshMediaService({ getSshRuntime });
+    return sshMediaService;
 }
 
 function getCodexSshBridge() {
@@ -2324,12 +2337,44 @@ ipcMain.handle('ssh:export-preset-commands-file', async () => {
 });
 ipcMain.handle('ssh:connect', async (_event, id = '') => safeSshCall(() => getSshRuntime().connect(id)));
 ipcMain.handle('ssh:disconnect', async (_event, id = '') => safeSshCall(async () => {
+    const result = await getSshRuntime().disconnect(id);
     await getCodexSshBridge().revokeProfile(id);
-    return getSshRuntime().disconnect(id);
+    return result;
 }));
 ipcMain.handle('ssh:list-dir', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().listDir(payload)));
 ipcMain.handle('ssh:upload', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().upload(payload)));
-ipcMain.handle('ssh:download', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().download(payload)));
+ipcMain.handle('ssh:download', async (_event, payload = {}) => safeSshCall(async () => {
+    const result = await getSshRuntime().download(payload);
+    await getSshMediaService().registerDownloadedImage(payload, result.localPath);
+    return result;
+}));
+ipcMain.handle('ssh:transfer-pause', async (_event, transferId = '') => safeSshCall(() => getSshRuntime().pauseTransfer(transferId)));
+ipcMain.handle('ssh:transfer-resume', async (_event, transferId = '') => safeSshCall(() => getSshRuntime().resumeTransfer(transferId)));
+ipcMain.handle('ssh:transfer-cancel', async (_event, transferId = '') => safeSshCall(() => getSshRuntime().cancelTransfer(transferId)));
+ipcMain.handle('ssh:media-prepare', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().prepare(payload)));
+ipcMain.handle('ssh:media-thumbnail', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().thumbnail(payload)));
+ipcMain.handle('ssh:thumbnail-cancel', async (_event, requestId = '') => safeSshCall(() => getSshMediaService().cancelThumbnail(requestId)));
+ipcMain.handle('ssh:image-resource', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().imageResource(payload)));
+ipcMain.handle('ssh:image-preview-prepare', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().prepareImages(payload)));
+ipcMain.handle('ssh:image-preview-focus', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().focusImage(payload.token, payload.index)));
+ipcMain.handle('ssh:image-preview-close', async (_event, token = '') => safeSshCall(() => getSshMediaService().closeImages(token)));
+ipcMain.handle('ssh:set-wallpaper', async (_event, payload = {}) => safeSshCall(async () => {
+    const remotePath = String(payload.remotePath || '').trim();
+    if (!isWallpaperImage(remotePath)) throw new Error('请选择支持的图片文件');
+    const localDir = path.join(app.getPath('pictures'), 'ranTerminal');
+    await fs.promises.mkdir(localDir, { recursive: true });
+    const result = await getSshRuntime().download({
+        profileId: payload.profileId,
+        remotePath,
+        localDir,
+        localName: sanitizeWallpaperName(remotePath),
+    });
+    await getSshMediaService().registerDownloadedImage(payload, result.localPath);
+    const wallpaperPath = await prepareWindowsWallpaper(result.localPath);
+    await setWindowsWallpaper(wallpaperPath);
+    return { localPath: result.localPath };
+}));
+ipcMain.handle('ssh:media-close', async (_event, token = '') => safeSshCall(() => getSshMediaService().close(token)));
 ipcMain.handle('ssh:download-temp', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().downloadToTemp(payload)));
 ipcMain.handle('ssh:server-stats', async (_event, profileId = '') => safeSshCall(() => getSshRuntime().getServerStats(profileId)));
 ipcMain.handle('ssh:kill-process', async (_event, profileId = '', pid = 0) => safeSshCall(() => getSshRuntime().killProcess(profileId, pid)));
@@ -2501,12 +2546,31 @@ const sshHistoryPath = () => {
     return path.join(runtimeDir, 'config', 'ssh-history.json');
 };
 
+function normalizeSshHistory(data) {
+    const seen = new Set();
+    return (Array.isArray(data) ? data : []).map((entry, index) => {
+        const id = entry && typeof entry === 'object' ? entry.id : entry;
+        const rawTime = entry && typeof entry === 'object' ? entry.lastConnectedAt : 0;
+        const parsedTime = typeof rawTime === 'number' ? rawTime : Date.parse(rawTime || '');
+        return {
+            id: String(id || ''),
+            lastConnectedAt: Number.isFinite(parsedTime) && parsedTime > 0 ? parsedTime : 0,
+            legacyOrder: index,
+        };
+    }).filter((entry) => {
+        if (!entry.id || seen.has(entry.id)) return false;
+        seen.add(entry.id);
+        return true;
+    }).sort((left, right) => right.lastConnectedAt - left.lastConnectedAt || left.legacyOrder - right.legacyOrder)
+        .map(({ id, lastConnectedAt }) => ({ id, lastConnectedAt }));
+}
+
 function readSshHistory() {
-    return localStore.list('ssh_history').map((row) => row.value);
+    return normalizeSshHistory(localStore.list('ssh_history').map((row) => row.value));
 }
 
 function writeSshHistory(data) {
-    localStore.replaceType('ssh_history', Array.isArray(data) ? data : [], (item, index) => item?.id || String(index));
+    localStore.replaceType('ssh_history', normalizeSshHistory(data), (item) => item.id);
 }
 
 cloudSync.registerDataType('ssh_history', () => {
@@ -2564,6 +2628,7 @@ ipcMain.handle('cloud-sync:login', async (_event, { url, username, password, tot
             try { loadCachedSyncKey(); }
             catch (error) { syncCrypto.lock(); console.error('[sync] account key cache unavailable:', error.message); }
             cloudSync.startPolling(30000);
+            controlAgent.start();
         }
         return { ok: true, data };
     }
@@ -2578,6 +2643,7 @@ ipcMain.handle('cloud-sync:register', async (_event, { url, username, password }
             try { loadCachedSyncKey(); }
             catch (error) { syncCrypto.lock(); console.error('[sync] account key cache unavailable:', error.message); }
             cloudSync.startPolling(30000);
+            controlAgent.start();
         }
         return { ok: true, data };
     }
@@ -2586,6 +2652,7 @@ ipcMain.handle('cloud-sync:register', async (_event, { url, username, password }
 ipcMain.handle('cloud-sync:logout', async () => {
     try {
         const data = cloudSync.logout();
+        controlAgent.stop();
         syncCrypto.lock();
         return { ok: true, data };
     }
@@ -2771,6 +2838,51 @@ ipcMain.handle('cloud-sync:totp-disable', async (_event, data) => {
     catch (e) { return { ok: false, error: e.message }; }
 });
 
+const remoteControlResult = async (operation) => {
+    try { return { ok: true, data: await operation() }; }
+    catch (e) { return { ok: false, error: e?.message || '远程控制操作失败' }; }
+};
+ipcMain.handle('remote-control:get-state', async () => ({ ok: true, data: controlAgent.snapshot() }));
+ipcMain.handle('remote-control:refresh', async () => remoteControlResult(() => controlAgent.refreshDevices()));
+ipcMain.handle('remote-control:open-session', async (_event, deviceId) => remoteControlResult(() => controlAgent.openSession(deviceId)));
+ipcMain.handle('remote-control:close-session', async (_event, deviceId) => remoteControlResult(() => controlAgent.closeSession(deviceId)));
+ipcMain.handle('remote-control:command', async (_event, deviceId, command, args) => remoteControlResult(() => controlAgent.command(deviceId, command, args)));
+ipcMain.handle('remote-control:set-direct-power', async (_event, enabled) => remoteControlResult(() => controlAgent.setAllowRemotePowerWithoutConfirmation(enabled)));
+ipcMain.handle('remote-control:rename-device', async (_event, deviceId, name) => remoteControlResult(() => controlAgent.renameDevice(deviceId, name)));
+ipcMain.handle('remote-control:send-file', async (_event, deviceId) => remoteControlResult(async () => {
+    const result = await dialog.showOpenDialog(win, { title: '选择要传输的文件', properties: ['openFile'], filters: [{ name: '全部文件', extensions: ['*'] }] });
+    if (result.canceled || !result.filePaths?.[0]) return controlAgent.snapshot();
+    return controlAgent.sendFile(deviceId, result.filePaths[0]);
+}));
+ipcMain.handle('remote-control:send-dropped-file', async (_event, deviceId, filePath) => remoteControlResult(() => controlAgent.sendFile(deviceId, filePath)));
+const getTransferHistoryItem = (transferId) => {
+    const item = controlAgent.transferHistory().find((row) => row.id === String(transferId || ''));
+    if (!item) throw new Error('传输记录不存在');
+    if (!item.path) throw new Error('该记录没有可用的本地文件');
+    return item;
+};
+ipcMain.handle('remote-control:open-transfer-file', async (_event, transferId) => remoteControlResult(async () => {
+    const item = getTransferHistoryItem(transferId);
+    if (!fs.existsSync(item.path)) throw new Error('文件已被移动或删除');
+    const errorMessage = await shell.openPath(item.path);
+    if (errorMessage) throw new Error(errorMessage);
+    return true;
+}));
+ipcMain.handle('remote-control:open-transfer-folder', async (_event, transferId) => remoteControlResult(async () => {
+    const item = getTransferHistoryItem(transferId);
+    const directory = path.dirname(item.path);
+    if (!fs.existsSync(directory)) throw new Error('文件夹已被移动或删除');
+    const errorMessage = await shell.openPath(directory);
+    if (errorMessage) throw new Error(errorMessage);
+    return true;
+}));
+ipcMain.handle('remote-control:delete-transfer-history', async (_event, transferId) => remoteControlResult(() => controlAgent.deleteTransferHistory(transferId)));
+controlAgent.on('state', (state) => {
+    BrowserWindow.getAllWindows().forEach((targetWindow) => {
+        if (!targetWindow.isDestroyed()) targetWindow.webContents.send('remote-control:state', state);
+    });
+});
+
 function getClickerRuntime() {
     if (!clickerRuntime) {
         clickerRuntime = new ClickerRuntime({ userDataPath: app.getPath('userData') });
@@ -2805,6 +2917,31 @@ ipcMain.handle('app:get-auto-launch', () => {
 ipcMain.handle('app:set-auto-launch', (_event, enabled) => {
     app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
     return true;
+});
+
+ipcMain.handle('app:file-type-icon', async (_event, filename = '') => {
+    const extension = path.extname(String(filename || '')).toLowerCase();
+    if (!/^\.[a-z0-9]{1,16}$/i.test(extension)) return '';
+    if (systemFileIconCache.has(extension)) return systemFileIconCache.get(extension);
+    try {
+        const virtualPath = path.join(app.getPath('temp'), `ranpak-file-type${extension}`);
+        const icon = await app.getFileIcon(virtualPath, { size: 'small' });
+        const dataUrl = icon?.isEmpty?.() ? '' : icon.toDataURL();
+        systemFileIconCache.set(extension, dataUrl);
+        return dataUrl;
+    } catch {
+        systemFileIconCache.set(extension, '');
+        return '';
+    }
+});
+
+ipcMain.handle('app:file-type-association', async (_event, filename = '') => {
+    const extension = path.extname(String(filename || '')).toLowerCase();
+    if (!/^\.[a-z0-9]{1,16}$/i.test(extension)) return { supported: false, extension: '' };
+    if (systemFileAssociationCache.has(extension)) return systemFileAssociationCache.get(extension);
+    const association = await findFileAssociation(filename);
+    systemFileAssociationCache.set(extension, association);
+    return association;
 });
 
 // --- Meme Generator Service ---
@@ -3121,6 +3258,8 @@ app.whenReady().then(async () => {
     process.env.RAN_PAK_API_BASE_URL = apiRuntime.baseUrl;
     try { pluginManager.syncBundledPlugins(); } catch (e) { console.error('[plugins] sync bundled plugins failed:', e.message); }
     initCloudSyncPolling();
+    controlAgent.on('agentError', (error) => console.error('[remote-control]', error.message));
+    controlAgent.start();
     await createWindow();
     const childConfig = readChildWindowConfig();
     registerChildShortcuts(childConfig);
@@ -3172,6 +3311,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
     appQuitting = true;
+    controlAgent.stop();
     try { localStore.close(); } catch {}
     if (clockWin && !clockWin.isDestroyed()) {
         writeClockConfig({ visible: true, bounds: clockWin.getBounds() });
@@ -3199,6 +3339,7 @@ app.on('before-quit', () => {
         clickerRuntime.dispose();
     }
     codexSshBridge?.dispose?.();
+    sshMediaService?.dispose?.();
     if (sshRuntime) {
         sshRuntime.dispose();
     }

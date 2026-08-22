@@ -7,6 +7,8 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron')
 contextBridge.exposeInMainWorld('electronAPI', {
     platform: process.platform,
     getPathForFile: (file) => webUtils.getPathForFile(file),
+    getFileTypeIcon: (filename) => ipcRenderer.invoke('app:file-type-icon', filename),
+    getFileTypeAssociation: (filename) => ipcRenderer.invoke('app:file-type-association', filename),
     apiBaseUrl: process.env.RAN_PAK_API_BASE_URL || 'http://127.0.0.1:8000/api',
     selectImageFiles: () => ipcRenderer.invoke('dialog:select-image-files'),
     selectVideoFiles: () => ipcRenderer.invoke('dialog:select-video-files'),
@@ -155,6 +157,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
         listDir: (payload) => ipcRenderer.invoke('ssh:list-dir', payload),
         upload: (payload) => ipcRenderer.invoke('ssh:upload', payload),
         download: (payload) => ipcRenderer.invoke('ssh:download', payload),
+        pauseTransfer: (transferId) => ipcRenderer.invoke('ssh:transfer-pause', transferId),
+        resumeTransfer: (transferId) => ipcRenderer.invoke('ssh:transfer-resume', transferId),
+        cancelTransfer: (transferId) => ipcRenderer.invoke('ssh:transfer-cancel', transferId),
+        prepareMedia: (payload) => ipcRenderer.invoke('ssh:media-prepare', payload),
+        mediaThumbnail: (payload) => ipcRenderer.invoke('ssh:media-thumbnail', payload),
+        cancelThumbnail: (requestId) => ipcRenderer.invoke('ssh:thumbnail-cancel', requestId),
+        imageResource: (payload) => ipcRenderer.invoke('ssh:image-resource', payload),
+        prepareImagePreview: (payload) => ipcRenderer.invoke('ssh:image-preview-prepare', payload),
+        focusImagePreview: (payload) => ipcRenderer.invoke('ssh:image-preview-focus', payload),
+        closeImagePreview: (token) => ipcRenderer.invoke('ssh:image-preview-close', token),
+        setRemoteWallpaper: (payload) => ipcRenderer.invoke('ssh:set-wallpaper', payload),
+        closeMedia: (token) => ipcRenderer.invoke('ssh:media-close', token),
         downloadToTemp: (payload) => ipcRenderer.invoke('ssh:download-temp', payload),
         startDrag: (filePath) => ipcRenderer.invoke('ssh:start-drag', filePath),
         mkdir: (payload) => ipcRenderer.invoke('ssh:mkdir', payload),
@@ -271,6 +285,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
             const listener = (_event, payload) => callback(payload)
             ipcRenderer.on('cloud-sync:data-updated', listener)
             return () => ipcRenderer.removeListener('cloud-sync:data-updated', listener)
+        },
+    },
+    remoteControl: {
+        getState: () => ipcRenderer.invoke('remote-control:get-state'),
+        refresh: () => ipcRenderer.invoke('remote-control:refresh'),
+        openSession: (deviceId) => ipcRenderer.invoke('remote-control:open-session', deviceId),
+        closeSession: (deviceId) => ipcRenderer.invoke('remote-control:close-session', deviceId),
+        command: (deviceId, command, args = {}) => ipcRenderer.invoke('remote-control:command', deviceId, command, args),
+        setDirectPower: (enabled) => ipcRenderer.invoke('remote-control:set-direct-power', enabled),
+        renameDevice: (deviceId, name) => ipcRenderer.invoke('remote-control:rename-device', deviceId, name),
+        sendFile: (deviceId) => ipcRenderer.invoke('remote-control:send-file', deviceId),
+        sendDroppedFile: (deviceId, file) => ipcRenderer.invoke('remote-control:send-dropped-file', deviceId, webUtils.getPathForFile(file)),
+        openTransferFile: (transferId) => ipcRenderer.invoke('remote-control:open-transfer-file', transferId),
+        openTransferFolder: (transferId) => ipcRenderer.invoke('remote-control:open-transfer-folder', transferId),
+        deleteTransferHistory: (transferId) => ipcRenderer.invoke('remote-control:delete-transfer-history', transferId),
+        onState: (callback) => {
+            const listener = (_event, payload) => callback(payload)
+            ipcRenderer.on('remote-control:state', listener)
+            return () => ipcRenderer.removeListener('remote-control:state', listener)
         },
     },
     storage: {

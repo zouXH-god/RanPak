@@ -7,10 +7,41 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $webDir = Join-Path $root "web"
 $appDir = Join-Path $root "app"
+$cloudDir = Join-Path $root "cloud"
 $webDist = Join-Path $webDir "dist"
 $bundledDist = Join-Path $appDir "web-dist"
 $releaseDir = Join-Path $root "release"
+$cloudReleaseDir = Join-Path $root "release-cloud"
 $npmCache = Join-Path $root ".npm-cache"
+
+function Build-CloudBinary {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetOS,
+        [Parameter(Mandatory = $true)][string]$OutputPath
+    )
+
+    $previousGoOS = $env:GOOS
+    $previousGoArch = $env:GOARCH
+    $previousCgoEnabled = $env:CGO_ENABLED
+    try {
+        $env:GOOS = $TargetOS
+        $env:GOARCH = "amd64"
+        $env:CGO_ENABLED = "0"
+        Push-Location $cloudDir
+        try {
+            & go build -trimpath '-ldflags=-s -w' -o $OutputPath .
+            if ($LASTEXITCODE -ne 0) {
+                throw "Cloud build failed for $TargetOS/amd64 (exit code $LASTEXITCODE)"
+            }
+        } finally {
+            Pop-Location
+        }
+    } finally {
+        $env:GOOS = $previousGoOS
+        $env:GOARCH = $previousGoArch
+        $env:CGO_ENABLED = $previousCgoEnabled
+    }
+}
 
 function Remove-Live2dDataPackages {
     param([string]$Live2dRoot)
@@ -68,6 +99,20 @@ if (Test-Path $pluginsDir) {
     Copy-Item -LiteralPath $pluginsDir -Destination $bundledPlugins -Recurse
 }
 
+Write-Host "==> Building cloud server for Linux and Windows"
+if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
+    throw "Go was not found in PATH. Go 1.22 or newer is required to build the cloud server."
+}
+if (-not (Test-Path $cloudReleaseDir)) {
+    New-Item -ItemType Directory -Path $cloudReleaseDir | Out-Null
+}
+$linuxCloudBinary = Join-Path $cloudReleaseDir "ranpak-cloud-linux-amd64"
+$windowsCloudBinary = Join-Path $cloudReleaseDir "ranpak-cloud-windows-amd64.exe"
+Build-CloudBinary -TargetOS "linux" -OutputPath $linuxCloudBinary
+Build-CloudBinary -TargetOS "windows" -OutputPath $windowsCloudBinary
+Write-Host "    Linux:   $linuxCloudBinary"
+Write-Host "    Windows: $windowsCloudBinary"
+
 Write-Host "==> Packaging Windows exe"
 if (Test-Path $releaseDir) {
     # Only remove electron-builder artifacts, preserve user files (e.g. Live2D resources)
@@ -90,4 +135,5 @@ Push-Location $appDir
 npm run dist:win
 Pop-Location
 
-Write-Host "==> Done. Output: $releaseDir"
+Write-Host "==> Done. Desktop output: $releaseDir"
+Write-Host "==> Cloud output: $cloudReleaseDir"

@@ -4,6 +4,7 @@ release-cloud/
 web/dist/
 app/web-dist/
 app/temp/
+data/
 app/assets/live2d/
 .npm-cache/
 *.log

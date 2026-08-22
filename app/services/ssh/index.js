@@ -37,6 +37,14 @@ function fileNameFromRemote(remotePath) {
     return path.posix.basename(String(remotePath || "").replace(/\\/g, "/")) || "download";
 }
 
+function tempFileNameFromRemote(remotePath) {
+    let filename = fileNameFromRemote(remotePath)
+        .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+        .replace(/[. ]+$/g, "_");
+    if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(filename)) filename = `_${filename}`;
+    return filename || "download";
+}
+
 function createShellId() {
     return `shell-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 }
@@ -137,6 +145,8 @@ class SshRuntime {
         this.safeStorage = options.safeStorage;
         this.onShellData = typeof options.onShellData === "function" ? options.onShellData : () => {};
         this.onTransferProgress = typeof options.onTransferProgress === "function" ? options.onTransferProgress : () => {};
+        this.onSessionClosed = typeof options.onSessionClosed === "function" ? options.onSessionClosed : () => {};
+        this.transfers = new Map();
         this.sessions = new Map();
         this.tunnels = new Map();
         this.nextTunnelId = 1;
@@ -973,25 +983,38 @@ class SshRuntime {
     async disconnect(id) {
         const session = this.sessions.get(id);
         if (!session) return true;
+        session.status = "disconnecting";
+        this.stopAllShells(id);
+        this.sessions.delete(id);
+        for (const [transferId, transfer] of this.transfers) {
+            if (transfer.profileId !== id) continue;
+            this.cancelTransfer(transferId);
+            this.transfers.delete(transferId);
+        }
         const tunnelIds = Array.from(this.tunnels.values())
             .filter((tunnel) => tunnel.profileId === id)
             .map((tunnel) => tunnel.id);
         await Promise.allSettled(tunnelIds.map((tunnelId) => this.stopTunnel(tunnelId)));
-        this.stopAllShells(id);
-        if (session.sftp) session.sftp.end();
-        if (session.client) session.client.end();
+        if (session.sftp) {
+            try { session.sftp.end(); } catch {}
+            try { session.sftp.destroy?.(); } catch {}
+        }
+        if (session.client) {
+            try { session.client.end(); } catch {}
+        }
         if (session.hopClients) {
             for (let i = session.hopClients.length - 1; i >= 0; i--) {
                 try { session.hopClients[i].end(); } catch {}
             }
         }
-        this.sessions.delete(id);
+        await this.onSessionClosed(id);
         return true;
     }
 
     markDisconnected(id, expectedSession = null) {
         const session = this.sessions.get(id);
         if (!session || (expectedSession && session !== expectedSession)) return;
+        if (session.status === "disconnected") return;
         session.status = "disconnected";
         session.sftp = null;
         session.shells?.clear?.();
@@ -1004,6 +1027,7 @@ class SshRuntime {
                 tunnel.status = "stopped";
                 tunnel.error = tunnel.error || "SSH 连接已断开";
             });
+        Promise.resolve(this.onSessionClosed(id)).catch(() => {});
     }
 
     getSession(id) {
@@ -1111,6 +1135,102 @@ class SshRuntime {
         return session.sftp;
     }
 
+    createTransfer(transferId, localPath, profileId = "") {
+        if (!transferId) return null;
+        if (this.transfers.has(transferId)) throw new Error("传输任务已存在");
+        const transfer = {
+            id: transferId,
+            profileId: cleanText(profileId),
+            localPath,
+            readStream: null,
+            writeStream: null,
+            paused: false,
+            cancelled: false,
+        };
+        this.transfers.set(transferId, transfer);
+        return transfer;
+    }
+
+    pauseTransfer(transferId) {
+        const transfer = this.transfers.get(cleanText(transferId));
+        if (!transfer || transfer.cancelled) return { active: false };
+        transfer.paused = true;
+        transfer.readStream?.pause();
+        return { active: true, status: "paused" };
+    }
+
+    resumeTransfer(transferId) {
+        const transfer = this.transfers.get(cleanText(transferId));
+        if (!transfer || transfer.cancelled) return { active: false };
+        transfer.paused = false;
+        transfer.readStream?.resume();
+        return { active: true, status: "running" };
+    }
+
+    cancelTransfer(transferId) {
+        const transfer = this.transfers.get(cleanText(transferId));
+        if (!transfer) return { active: false };
+        transfer.cancelled = true;
+        const error = new Error("传输已取消");
+        transfer.readStream?.destroy(error);
+        transfer.writeStream?.destroy(error);
+        return { active: true, status: "cancelled" };
+    }
+
+    async downloadWithControl(sftp, remotePath, localPath, fileSize, transferId) {
+        const suffix = cleanText(transferId).replace(/[^a-zA-Z0-9_-]/g, "") || `${Date.now()}`;
+        const temporaryPath = `${localPath}.ranpak-${suffix}.part`;
+        const transfer = transferId ? (this.transfers.get(transferId) || this.createTransfer(transferId, temporaryPath)) : null;
+        if (transfer) transfer.localPath = temporaryPath;
+        try {
+            await new Promise((resolve, reject) => {
+                let settled = false;
+                const finish = (handler, value) => {
+                    if (settled) return;
+                    settled = true;
+                    handler(value);
+                };
+                const readStream = sftp.createReadStream(remotePath);
+                const writeStream = fs.createWriteStream(temporaryPath, { flags: "w" });
+                if (transfer) {
+                    transfer.readStream = readStream;
+                    transfer.writeStream = writeStream;
+                }
+                let transferred = 0;
+                readStream.on("data", (chunk) => {
+                    transferred += chunk.length;
+                    if (transferId) this.onTransferProgress({ transferId, transferred, total: fileSize });
+                });
+                const fail = (error) => {
+                    if (!readStream.destroyed) readStream.destroy();
+                    if (!writeStream.destroyed) writeStream.destroy();
+                    finish(reject, error);
+                };
+                readStream.on("error", fail);
+                writeStream.on("error", fail);
+                writeStream.on("finish", () => finish(resolve));
+                readStream.pipe(writeStream);
+                if (transfer?.paused) readStream.pause();
+                if (transfer?.cancelled) this.cancelTransfer(transferId);
+            });
+            if (transfer?.cancelled) throw new Error("传输已取消");
+            try {
+                await fs.promises.rename(temporaryPath, localPath);
+            } catch (error) {
+                if (!["EEXIST", "EPERM"].includes(error?.code)) throw error;
+                await fs.promises.unlink(localPath).catch((unlinkError) => {
+                    if (unlinkError?.code !== "ENOENT") throw unlinkError;
+                });
+                await fs.promises.rename(temporaryPath, localPath);
+            }
+        } finally {
+            if (transferId && this.transfers.get(transferId) === transfer) this.transfers.delete(transferId);
+            await fs.promises.unlink(temporaryPath).catch((error) => {
+                if (error?.code !== "ENOENT") throw error;
+            });
+        }
+    }
+
     async listDir(payload = {}) {
         const requestedPath = cleanText(payload.remotePath) || ".";
         const sftp = await this.getSftp(payload.profileId);
@@ -1210,19 +1330,24 @@ class SshRuntime {
         const localDir = cleanText(payload.localDir);
         const transferId = cleanText(payload.transferId);
         if (!remotePath || !localDir) throw new Error("下载路径不能为空");
-        const localPath = path.join(localDir, fileNameFromRemote(remotePath));
-        const sftp = await this.getSftp(payload.profileId);
-        const attrs = await new Promise((resolve, reject) => {
-            sftp.stat(remotePath, (error, stat) => error ? resolve(null) : resolve(stat));
-        });
-        const fileSize = attrs?.size || 0;
-        const stepCallback = transferId ? (transferred, chunk, total) => {
-            this.onTransferProgress({ transferId, transferred, total: total || fileSize });
-        } : undefined;
-        await new Promise((resolve, reject) => {
-            sftp.fastGet(remotePath, localPath, { step: stepCallback }, (error) => error ? reject(error) : resolve());
-        });
-        return { localPath, fileSize };
+        const transfer = this.createTransfer(transferId, "", payload.profileId);
+        try {
+            const requestedName = cleanText(payload.localName);
+            const localName = requestedName && path.basename(requestedName) === requestedName
+                ? requestedName
+                : fileNameFromRemote(remotePath);
+            const localPath = path.join(localDir, localName);
+            const sftp = await this.getSftp(payload.profileId);
+            const attrs = await new Promise((resolve) => {
+                sftp.stat(remotePath, (error, stat) => error ? resolve(null) : resolve(stat));
+            });
+            if (transfer?.cancelled) throw new Error("传输已取消");
+            const fileSize = attrs?.size || 0;
+            await this.downloadWithControl(sftp, remotePath, localPath, fileSize, transferId);
+            return { localPath, fileSize };
+        } finally {
+            if (transferId && this.transfers.get(transferId) === transfer) this.transfers.delete(transferId);
+        }
     }
 
     /** 下载远程文件到临时目录，用于拖拽到系统文件夹 */
@@ -1231,9 +1356,12 @@ class SshRuntime {
         const transferId = cleanText(payload.transferId);
         if (!remotePath) throw new Error("远程路径不能为空");
         const os = require("os");
-        const tempDir = path.join(os.tmpdir(), "ran-pak-sftp-drag");
-        fs.mkdirSync(tempDir, { recursive: true });
-        const localPath = path.join(tempDir, fileNameFromRemote(remotePath));
+        const tempRoot = path.join(os.tmpdir(), payload.purpose === "open" ? "ran-pak-sftp-open" : "ran-pak-sftp-drag");
+        fs.mkdirSync(tempRoot, { recursive: true });
+        const tempDir = payload.purpose === "open"
+            ? await fs.promises.mkdtemp(path.join(tempRoot, "file-"))
+            : tempRoot;
+        const localPath = path.join(tempDir, payload.purpose === "open" ? tempFileNameFromRemote(remotePath) : fileNameFromRemote(remotePath));
         const sftp = await this.getSftp(payload.profileId);
         const attrs = await new Promise((resolve, reject) => {
             sftp.stat(remotePath, (error, stat) => error ? resolve(null) : resolve(stat));
@@ -1242,10 +1370,15 @@ class SshRuntime {
         const stepCallback = transferId ? (transferred, chunk, total) => {
             this.onTransferProgress({ transferId, transferred, total: total || fileSize });
         } : undefined;
-        await new Promise((resolve, reject) => {
-            sftp.fastGet(remotePath, localPath, { step: stepCallback }, (error) => error ? reject(error) : resolve());
-        });
-        return { localPath, fileSize };
+        try {
+            await new Promise((resolve, reject) => {
+                sftp.fastGet(remotePath, localPath, { step: stepCallback }, (error) => error ? reject(error) : resolve());
+            });
+            return { localPath, fileSize };
+        } catch (error) {
+            if (payload.purpose === "open") await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+            throw error;
+        }
     }
 
     async getServerStats(profileId) {
@@ -1330,12 +1463,7 @@ class SshRuntime {
             });
             const fileSize = attrs?.size || 0;
             const localArchive = path.join(localDir, `${dirName}.tar.gz`);
-            const stepCallback = transferId ? (transferred, _chunk, total) => {
-                this.onTransferProgress({ transferId, transferred, total: total || fileSize });
-            } : undefined;
-            await new Promise((resolve, reject) => {
-                sftp.fastGet(archiveName, localArchive, { step: stepCallback }, (error) => error ? reject(error) : resolve());
-            });
+            await this.downloadWithControl(sftp, archiveName, localArchive, fileSize, transferId);
 
             if (autoExtract) {
                 const { execFileSync } = require("child_process");

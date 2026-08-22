@@ -59,6 +59,16 @@ func main() {
 			syncV2.DELETE("/space", handlers.ResetSyncV2)
 		}
 
+		control := api.Group("/control")
+		control.Use(middleware.JWTAuth(cfg.JWTSecret))
+		{
+			control.POST("/devices/register", handlers.RegisterControlDevice)
+			control.GET("/devices", handlers.ListControlDevices)
+			control.PATCH("/devices/:id/name", handlers.RenameControlDevice)
+			control.DELETE("/devices/:id", handlers.RevokeControlDevice)
+			control.POST("/ticket", handlers.IssueControlTicket)
+		}
+
 		admin := api.Group("/admin")
 		admin.Use(middleware.JWTAuth(cfg.JWTSecret))
 		admin.Use(middleware.RequireAdmin())
@@ -72,6 +82,8 @@ func main() {
 			admin.DELETE("/users/:id", handlers.DeleteUser)
 		}
 	}
+
+	r.GET("/api/control/ws", handlers.ControlWebSocket)
 
 	log.Printf("云端同步服务启动于 :%s", cfg.Port)
 	if err := r.Run(":" + cfg.Port); err != nil {

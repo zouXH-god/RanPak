@@ -7,7 +7,7 @@
     "start": "electron .",
     "electron": "electron .",
     "dist:win": "electron-builder --win nsis --x64",
-    "test": "set ELECTRON_RUN_AS_NODE=1&& electron tests/migration.test.js && electron tests/storage-sync.test.js && electron tests/badge-history-assets.test.js && electron tests/ssh-portable-secrets.test.js && electron tests/codex-ssh-bridge.test.js && electron tests/image-metadata-clean.test.js",
+    "test": "set ELECTRON_RUN_AS_NODE=1&& electron tests/migration.test.js && electron tests/storage-sync.test.js && electron tests/badge-history-assets.test.js && electron tests/ssh-portable-secrets.test.js && electron tests/codex-ssh-bridge.test.js && electron tests/image-metadata-clean.test.js && electron tests/ssh-media.test.js && electron tests/file-associations.test.js && electron tests/wallpaper.test.js && electron tests/remote-control.test.js",
     "test:codex-ssh-bridge": "node tests/codex-ssh-bridge.test.js"
   },
   "author": "",
@@ -30,6 +30,7 @@
     "ssh2": "^1.17.0",
     "tar": "^7.5.19",
     "tencentcloud-sdk-nodejs": "^4.1.232",
+    "ws": "^8.21.3",
     "yaml": "^2.9.0"
   },
   "build": {

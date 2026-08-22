@@ -7,6 +7,8 @@ declare global {
     interface Window {
         electronAPI?: {
             platform?: string
+            getFileTypeIcon?: (filename: string) => Promise<string>
+            getFileTypeAssociation?: (filename: string) => Promise<{ supported: boolean; extension: string; progId?: string }>
             apiBaseUrl?: string
             selectVideoFiles?: () => Promise<string[]>
             selectImageFiles?: () => Promise<string[]>
@@ -20,6 +22,8 @@ declare global {
             selectLive2dDirectory?: () => Promise<string>
             selectLive2dCatalogFile?: () => Promise<string>
             showItemInFolder?: (filePath: string) => Promise<boolean>
+            openPath?: (filePath: string) => Promise<{ ok: boolean; error?: string }>
+            openExternal?: (url: string) => Promise<boolean>
             alarmSoundDataUrl?: (filePath: string) => Promise<string>
             openReminderWindow?: (payload: any) => Promise<boolean>
             getReminderWindowPayload?: () => Promise<any>
@@ -107,6 +111,19 @@ declare global {
                 listDir?: (payload: any) => Promise<any>
                 upload?: (payload: any) => Promise<any>
                 download?: (payload: any) => Promise<any>
+                downloadToTemp?: (payload: any) => Promise<any>
+                pauseTransfer?: (transferId: string) => Promise<any>
+                resumeTransfer?: (transferId: string) => Promise<any>
+                cancelTransfer?: (transferId: string) => Promise<any>
+                prepareMedia?: (payload: any) => Promise<any>
+                mediaThumbnail?: (payload: any) => Promise<any>
+                cancelThumbnail?: (requestId: string) => Promise<any>
+                imageResource?: (payload: any) => Promise<any>
+                prepareImagePreview?: (payload: any) => Promise<any>
+                focusImagePreview?: (payload: any) => Promise<any>
+                closeImagePreview?: (token: string) => Promise<any>
+                setRemoteWallpaper?: (payload: any) => Promise<any>
+                closeMedia?: (token: string) => Promise<any>
                 mkdir?: (payload: any) => Promise<any>
                 rename?: (payload: any) => Promise<any>
                 delete?: (payload: any) => Promise<any>

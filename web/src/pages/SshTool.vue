@@ -41,7 +41,7 @@
                 <small v-if="profile.remark" class="truncate text-gray-400">{{ profile.remark }}</small>
               </span>
             </span>
-            <span class="profile-meta">更新于 {{ formatDate(profile.updatedAt) }}</span>
+            <span class="profile-meta">上次连接 {{ formatConnectionTime(profile.lastConnectedAt) }}</span>
           </button>
         </div>
         <el-empty v-if="historyProfiles.length === 0" description="暂无连接历史，点击上方 + 新增并连接服务器" />
@@ -90,48 +90,50 @@
                 <div class="mini-sftp-head">
                   <span class="mini-sftp-title"><el-icon><FolderOpened /></el-icon>SFTP</span>
                   <div class="mini-sftp-head-actions">
-                    <span v-if="activeState.loadingDir" class="mini-sftp-loading">读取中</span>
-                    <button type="button" title="返回上一级" aria-label="返回上一级" @click.stop="goUp">
+                    <span v-if="activeMiniSftpTab?.loadingDir" class="mini-sftp-loading">读取中</span>
+                    <button type="button" title="返回上一级" aria-label="返回上一级" @click.stop="goUp('mini')">
                       <el-icon><Top /></el-icon>
                     </button>
                     <button type="button" title="让终端定位到当前目录" aria-label="终端跟随当前目录" @click.stop="followSftpPathInTerminal">
                       <el-icon><Location /></el-icon>
                     </button>
-                    <button type="button" title="刷新目录" aria-label="刷新目录" @click.stop="loadRemoteDir()">
+                    <button type="button" title="刷新目录" aria-label="刷新目录" @click.stop="loadMiniRemoteDir()">
                       <el-icon><Refresh /></el-icon>
                     </button>
-                    <button type="button" title="新建文件夹" aria-label="新建文件夹" @click.stop="createRemoteDir">
+                    <button type="button" title="新建文件夹" aria-label="新建文件夹" @click.stop="createRemoteDir('mini')">
                       <el-icon><FolderAdd /></el-icon>
                     </button>
-                    <button type="button" title="新建文件" aria-label="新建文件" @click.stop="createRemoteFile">
+                    <button type="button" title="新建文件" aria-label="新建文件" @click.stop="createRemoteFile('mini')">
                       <el-icon><DocumentAdd /></el-icon>
                     </button>
                   </div>
                 </div>
                 <div class="mini-sftp-path-bar">
-                  <button class="mini-sftp-path" :title="activeState.remotePath || '/'" @dblclick="editMiniSftpPath">{{ activeState.remotePath || '/' }}</button>
-                  <button class="mini-sftp-copy-path" type="button" title="复制当前路径" aria-label="复制当前路径" @click.stop="copyRemotePath">
+                  <button class="mini-sftp-path" :title="activeMiniSftpTab?.remotePath || '/'" @dblclick="editMiniSftpPath">{{ activeMiniSftpTab?.remotePath || '/' }}</button>
+                  <button class="mini-sftp-copy-path" type="button" title="复制当前路径" aria-label="复制当前路径" @click.stop="copyRemotePath('mini')">
                     <el-icon><CopyDocument /></el-icon>
                   </button>
                 </div>
                 <div class="mini-sftp-files">
                   <button
-                    v-for="row in sortedRemoteFiles"
+                    v-for="row in sortedMiniRemoteFiles"
                     :key="row.name"
                     class="mini-sftp-row"
                     :class="{ 'is-directory': row.isDirectory }"
                     :title="row.name"
-                    @click.stop="row.isDirectory && enterDir(row.name)"
-                    @dblclick.stop="!row.isDirectory && openFileEditor(row)"
+                    @click.stop="row.isDirectory && enterDir(row.name, 'mini')"
+                    @dblclick.stop="!row.isDirectory && openRemoteFile(row, 'mini')"
                     @contextmenu.prevent.stop="openMiniSftpMenu($event, row)"
                   >
-                    <el-icon><Folder v-if="row.isDirectory" /><Document v-else /></el-icon>
+                    <el-icon v-if="row.isDirectory"><Folder /></el-icon>
+                    <img v-else-if="remoteFileTypeIcon(row.name)" class="file-type-icon" :src="remoteFileTypeIcon(row.name)" alt="" />
+                    <el-icon v-else><Document /></el-icon>
                     <span>{{ row.name }}</span>
                     <small>{{ row.isDirectory ? '目录' : formatBytes(row.size) }}</small>
                   </button>
-                  <div v-if="!activeState.loadingDir && sortedRemoteFiles.length === 0" class="mini-sftp-empty">目录为空<br><small>右键可新建或上传</small></div>
+                  <div v-if="!activeMiniSftpTab?.loadingDir && sortedMiniRemoteFiles.length === 0" class="mini-sftp-empty">目录为空<br><small>右键可新建或上传</small></div>
                 </div>
-                <div v-if="miniSftpDragOver" class="mini-sftp-drop-hint"><el-icon><Upload /></el-icon><span>释放以上传到<br>{{ activeState.remotePath || '/' }}</span></div>
+                <div v-if="miniSftpDragOver" class="mini-sftp-drop-hint"><el-icon><Upload /></el-icon><span>释放以上传到<br>{{ activeMiniSftpTab?.remotePath || '/' }}</span></div>
               </aside>
             </div>
             <!-- 终端工具栏 -->
@@ -286,13 +288,19 @@
                   <el-button size="small" text @click="sftpSortOrder = sftpSortOrder === 'asc' ? 'desc' : 'asc'" :title="sftpSortOrder === 'asc' ? '升序' : '降序'">
                     {{ sftpSortOrder === 'asc' ? '↑' : '↓' }}
                   </el-button>
+                  <el-button-group class="sftp-view-switch">
+                    <el-button size="small" :type="activeState.sftpViewMode !== 'preview' ? 'primary' : 'default'" @click="setSftpViewMode('list')">列表</el-button>
+                    <el-button size="small" :type="activeState.sftpViewMode === 'preview' ? 'primary' : 'default'" @click="setSftpViewMode('preview')">预览</el-button>
+                  </el-button-group>
                 </div>
               </div>
-              <el-table :data="sortedRemoteFiles" border height="560">
+              <el-table v-if="activeState.sftpViewMode !== 'preview'" :data="sortedRemoteFiles" border height="560" @row-contextmenu="openSftpRowMenu">
                 <el-table-column label="名称" min-width="260">
                   <template #default="{ row }">
-                    <button class="file-name" @click="row.isDirectory ? enterDir(row.name) : openFileEditor(row)">
-                      <el-icon><Folder v-if="row.isDirectory" /><Document v-else /></el-icon>
+                    <button class="file-name" :title="row.isDirectory ? row.name : `双击打开 ${row.name}`" @click="row.isDirectory && enterDir(row.name)" @dblclick.stop="!row.isDirectory && openRemoteFile(row)">
+                      <el-icon v-if="row.isDirectory"><Folder /></el-icon>
+                      <img v-else-if="remoteFileTypeIcon(row.name)" class="file-type-icon" :src="remoteFileTypeIcon(row.name)" alt="" />
+                      <el-icon v-else><Document /></el-icon>
                       <span class="truncate">{{ row.name }}</span>
                     </button>
                   </template>
@@ -306,19 +314,31 @@
                 <el-table-column label="修改时间" width="180">
                   <template #default="{ row }">{{ formatMtime(row.mtime) }}</template>
                 </el-table-column>
-                <el-table-column label="操作" width="260" fixed="right" align="center">
-                  <template #default="{ row }">
-                    <div class="sftp-action-bar">
-                      <el-button v-if="!row.isDirectory" size="small" :icon="EditPen" title="编辑" @click="openFileEditor(row)" />
-                      <el-button v-if="isArchiveFile(row.name)" size="small" title="解压" @click="openExtractDialog(row)">解压</el-button>
-                      <el-button v-if="row.isDirectory" size="small" title="压缩" @click="openCompressDialog(row)">压缩</el-button>
-                      <el-button size="small" :icon="Edit" title="重命名" @click="renameRemote(row)" />
-                      <el-button size="small" :icon="Download" :title="row.isDirectory ? '下载目录' : '下载'" @click="row.isDirectory ? downloadDir(row) : downloadFile(row)" />
-                      <el-button size="small" type="danger" :icon="Delete" title="删除" @click="deleteRemote(row)" />
-                    </div>
-                  </template>
-                </el-table-column>
               </el-table>
+              <div v-else ref="sftpPreviewGridRef" class="sftp-preview-grid" @scroll.passive="scheduleRemotePreviewQueueReorder">
+                <button
+                  v-for="(row, previewIndex) in sortedRemoteFiles"
+                  :key="row.name"
+                  type="button"
+                  class="sftp-preview-card"
+                  :data-preview-index="previewIndex"
+                  :title="row.isDirectory ? row.name : `双击打开 ${row.name}`"
+                  @click="row.isDirectory && enterDir(row.name)"
+                  @dblclick.stop="!row.isDirectory && openRemoteFile(row)"
+                  @contextmenu.stop.prevent="openSftpViewMenu($event, row)"
+                >
+                  <span class="sftp-preview-thumb">
+                    <img v-if="remoteFilePreview(row)" :src="remoteFilePreview(row)" alt="" />
+                    <el-icon v-else-if="row.isDirectory"><Folder /></el-icon>
+                    <img v-else-if="remoteFileTypeIcon(row.name)" class="sftp-preview-type-icon" :src="remoteFileTypeIcon(row.name)" alt="" />
+                    <el-icon v-else><Document /></el-icon>
+                    <small v-if="isVideoFile(row.name)" class="sftp-preview-video-badge">视频</small>
+                  </span>
+                  <strong>{{ row.name }}</strong>
+                  <small>{{ row.isDirectory ? '文件夹' : formatBytes(row.size) }}</small>
+                </button>
+                <div v-if="!activeState.loadingDir && sortedRemoteFiles.length === 0" class="sftp-preview-empty">目录为空</div>
+              </div>
             </div>
           </el-tab-pane>
 
@@ -1043,6 +1063,90 @@
         </template>
       </el-dialog>
 
+      <!-- SFTP 图片预览弹窗 -->
+      <el-dialog v-model="imagePreviewVisible" :title="`图片预览 · ${imagePreviewCurrent?.filename || ''}`" width="min(1100px, 94vw)" append-to-body destroy-on-close @closed="closeImagePreview">
+        <div class="sftp-image-layout">
+          <div class="sftp-image-stage">
+            <el-button class="sftp-image-nav is-prev" circle :icon="ArrowLeft" :disabled="imagePreview.currentIndex <= 0" @click="showPreviousImage" />
+            <img v-if="imagePreviewCurrent" :key="imagePreviewCurrent.url" :src="imagePreviewCurrent.url" :alt="imagePreviewCurrent.filename" />
+            <el-button class="sftp-image-nav is-next" circle :icon="ArrowRight" :disabled="imagePreview.currentIndex >= imagePreview.items.length - 1" @click="showNextImage" />
+            <div class="sftp-image-count">{{ imagePreview.currentIndex + 1 }} / {{ imagePreview.items.length }}</div>
+          </div>
+          <aside class="sftp-image-queue">
+            <div class="sftp-media-queue-title">当前文件夹图片 · {{ imagePreview.items.length }}</div>
+            <button v-for="(item, index) in imagePreview.items" :key="item.remotePath" type="button" :class="{ 'is-active': index === imagePreview.currentIndex }" @click="selectImagePreviewItem(index)">
+              <span class="sftp-image-queue-thumb">
+                <img v-if="imagePreview.cachedIndices.includes(index)" :src="item.thumbnailUrl || item.url" alt="" />
+                <el-icon v-else><Document /></el-icon>
+              </span>
+              <span>{{ item.filename }}</span>
+            </button>
+          </aside>
+        </div>
+        <div class="sftp-image-preload" aria-hidden="true">
+          <img v-for="item in cachedImagePreviewItems" :key="item.remotePath" :src="item.url" alt="" />
+        </div>
+        <template #footer>
+          <el-button :loading="wallpaperSettingPath === imagePreviewCurrent?.remotePath" @click="setRemoteImageAsWallpaper(imagePreviewCurrent)">设为壁纸</el-button>
+          <el-button @click="imagePreviewVisible = false">关闭</el-button>
+        </template>
+      </el-dialog>
+
+      <!-- SFTP 在线播放弹窗 -->
+      <el-dialog v-model="mediaPlayerVisible" :title="`在线播放 · ${mediaPlayback.filename}`" width="min(900px, 92vw)" append-to-body destroy-on-close @closed="closeMediaPlayback">
+        <div class="sftp-media-layout">
+          <div class="sftp-media-player">
+            <audio
+              v-if="mediaPlayback.audioOnly"
+              :key="mediaPlayback.itemToken"
+              ref="mediaElementRef"
+              :src="mediaPlayback.url"
+              controls
+              autoplay
+              class="sftp-media-audio"
+              @ended="playNextMedia"
+              @error="handleMediaPlaybackError"
+            />
+            <video
+              v-else
+              :key="mediaPlayback.itemToken"
+              ref="mediaElementRef"
+              :src="mediaPlayback.url"
+              controls
+              autoplay
+              class="sftp-media-video"
+              @ended="playNextMedia"
+              @error="handleMediaPlaybackError"
+            />
+            <div class="sftp-media-controls">
+              <el-button :icon="ArrowLeft" :disabled="mediaPlayback.currentIndex <= 0" @click="playPreviousMedia">上一个</el-button>
+              <span>{{ mediaPlayback.currentIndex + 1 }} / {{ mediaPlayback.items.length }}</span>
+              <el-button :icon="ArrowRight" :disabled="mediaPlayback.currentIndex >= mediaPlayback.items.length - 1" @click="playNextMedia">下一个</el-button>
+            </div>
+            <div class="sftp-media-meta">
+              <el-tag size="small" :type="mediaPlayback.transcoding ? 'warning' : 'success'">
+                {{ mediaPlayback.transcoding ? 'FFmpeg 实时转码' : 'Chromium 原生播放' }}
+              </el-tag>
+              <span v-if="mediaPlayback.message">{{ mediaPlayback.message }}</span>
+            </div>
+          </div>
+          <aside class="sftp-media-queue">
+            <div class="sftp-media-queue-title">当前目录媒体 · {{ mediaPlayback.items.length }}</div>
+            <button
+              v-for="(item, index) in mediaPlayback.items"
+              :key="item.token"
+              type="button"
+              :class="{ 'is-active': index === mediaPlayback.currentIndex }"
+              @click="selectMediaQueueItem(index)"
+            >
+              <el-icon><VideoPlay /></el-icon>
+              <span>{{ item.filename }}</span>
+              <small>{{ item.audioOnly ? '音频' : '视频' }}</small>
+            </button>
+          </aside>
+        </div>
+      </el-dialog>
+
       <!-- SFTP 目录下载弹窗 -->
       <el-dialog v-model="dirDownloadVisible" title="下载目录" width="460px" :close-on-click-modal="false" append-to-body>
         <template v-if="dirDownloadStatus === 'confirm'">
@@ -1300,6 +1404,26 @@
         </template>
       </div>
 
+      <div
+        v-if="sftpViewMenu.visible"
+        class="mini-sftp-context-menu sftp-view-menu"
+        :style="{ left: sftpViewMenu.x + 'px', top: sftpViewMenu.y + 'px' }"
+        @pointerdown.stop
+      >
+        <template v-if="sftpViewMenu.row">
+          <button v-if="sftpViewMenu.row.isDirectory" @click="runSftpMenuAction('open')">打开目录</button>
+          <button v-else-if="isImageFile(sftpViewMenu.row.name)" @click="runSftpMenuAction('preview')">预览图片</button>
+          <button v-else @click="runSftpMenuAction('open-file')">打开文件</button>
+          <button v-if="!sftpViewMenu.row.isDirectory" @click="runSftpMenuAction('edit')">编辑文件</button>
+          <button v-if="isImageFile(sftpViewMenu.row.name)" @click="runSftpMenuAction('wallpaper')">设为壁纸</button>
+          <button v-if="isArchiveFile(sftpViewMenu.row.name)" @click="runSftpMenuAction('extract')">解压文件</button>
+          <button v-if="sftpViewMenu.row.isDirectory" @click="runSftpMenuAction('compress')">压缩目录</button>
+          <button @click="runSftpMenuAction('download')">下载</button>
+          <button @click="runSftpMenuAction('rename')">重命名</button>
+          <button class="is-danger" @click="runSftpMenuAction('delete')">删除</button>
+        </template>
+      </div>
+
       <div v-if="terminalContext.visible" class="mini-sftp-context-menu" :style="{ left: terminalContext.x + 'px', top: terminalContext.y + 'px' }" @pointerdown.stop>
         <button @click="extractTerminalToCollection">提取到集合终端</button>
       </div>
@@ -1339,7 +1463,7 @@
           <div class="flex items-center gap-2">
             <el-icon><SwitchButton /></el-icon>
             <span class="font-semibold">传输列表</span>
-            <span class="transfer-badge">{{ transferQueue.filter(t => t.status === 'running' || t.status === 'pending').length }}</span>
+            <span class="transfer-badge">{{ transferQueue.filter(t => t.status === 'running' || t.status === 'pending' || t.status === 'paused').length }}</span>
           </div>
           <div class="flex items-center gap-2">
             <el-button v-if="transferQueue.some(t => t.status === 'done' || t.status === 'error')" text size="small" @click.stop="clearFinishedTransfers">清除已完成</el-button>
@@ -1354,16 +1478,21 @@
               </el-icon>
               <span class="transfer-filename">{{ task.filename }}</span>
               <span class="transfer-status" :class="'is-' + task.status">
-                {{ task.status === 'pending' ? '等待中' : task.status === 'running' ? '传输中' : task.status === 'done' ? '完成' : '失败' }}
+                {{ task.status === 'pending' ? '等待中' : task.status === 'running' ? '传输中' : task.status === 'paused' ? '已暂停' : task.status === 'done' ? '完成' : '失败' }}
               </span>
+              <div v-if="task.type === 'download'" class="transfer-actions">
+                <el-button v-if="task.status === 'running'" text size="small" title="暂停下载" @click.stop="pauseTransferTask(task)">暂停</el-button>
+                <el-button v-if="task.status === 'paused'" text size="small" type="primary" title="继续下载" @click.stop="resumeTransferTask(task)">继续</el-button>
+                <el-button text size="small" type="danger" :icon="Delete" title="删除任务" aria-label="删除任务" @click.stop="removeTransferTask(task)" />
+              </div>
             </div>
             <el-progress
-              v-if="task.status === 'running' || task.status === 'done'"
+              v-if="task.status === 'running' || task.status === 'paused' || task.status === 'done'"
               :percentage="task.total > 0 ? Math.min(100, Math.round(task.transferred / task.total * 100)) : 0"
               :stroke-width="4"
               :status="task.status === 'done' ? 'success' : task.status === 'error' ? 'exception' : ''"
             />
-            <div v-if="task.status === 'running' && task.total > 0" class="transfer-size-info">
+            <div v-if="(task.status === 'running' || task.status === 'paused') && task.total > 0" class="transfer-size-info">
               {{ formatBytes(task.transferred) }} / {{ formatBytes(task.total) }}
             </div>
             <div v-if="task.error" class="transfer-error">{{ task.error }}</div>
@@ -1413,6 +1542,8 @@ function closeConnectionContextMenu() {
   connectionContext.profile = null
   miniSftpMenu.visible = false
   miniSftpMenu.row = null
+  sftpViewMenu.visible = false
+  sftpViewMenu.row = null
   terminalContext.visible = false
   terminalContext.tab = null
   treeContext.visible = false
@@ -1592,22 +1723,57 @@ async function submitQuickDns() {
   }
 }
 
+function normalizeConnectionHistory(data) {
+  const seen = new Set()
+  return (Array.isArray(data) ? data : []).map((entry, index) => {
+    const id = typeof entry === 'object' && entry !== null ? entry.id : entry
+    const rawTime = typeof entry === 'object' && entry !== null ? entry.lastConnectedAt : 0
+    const parsedTime = typeof rawTime === 'number' ? rawTime : Date.parse(rawTime || '')
+    return {
+      id: String(id || ''),
+      lastConnectedAt: Number.isFinite(parsedTime) && parsedTime > 0 ? parsedTime : 0,
+      legacyOrder: index,
+    }
+  }).filter((entry) => {
+    if (!entry.id || seen.has(entry.id)) return false
+    seen.add(entry.id)
+    return true
+  }).sort((left, right) => right.lastConnectedAt - left.lastConnectedAt || left.legacyOrder - right.legacyOrder)
+    .map(({ id, lastConnectedAt }) => ({ id, lastConnectedAt }))
+}
+
 async function loadConnectionHistory() {
+  let localHistory = []
+  try { localHistory = normalizeConnectionHistory(JSON.parse(persistentStorage.getItem(HISTORY_STORAGE_KEY) || '[]')) } catch {}
   const res = await window.electronAPI?.ssh?.getHistory?.()
-  if (res?.ok && Array.isArray(res.data)) return res.data
-  try { return JSON.parse(persistentStorage.getItem(HISTORY_STORAGE_KEY) || '[]') } catch { return [] }
+  if (res?.ok && Array.isArray(res.data)) {
+    const localById = new Map(localHistory.map((entry, index) => [entry.id, { ...entry, index }]))
+    return normalizeConnectionHistory(res.data).map((entry, index) => ({
+      ...entry,
+      lastConnectedAt: entry.lastConnectedAt || localById.get(entry.id)?.lastConnectedAt || 0,
+      legacyOrder: localById.get(entry.id)?.index ?? index,
+    })).sort((left, right) => right.lastConnectedAt - left.lastConnectedAt || left.legacyOrder - right.legacyOrder)
+      .map(({ id, lastConnectedAt }) => ({ id, lastConnectedAt }))
+  }
+  return localHistory
 }
 function saveConnectionHistory() {
-  const data = [...connectionHistory.value]
+  const data = normalizeConnectionHistory(connectionHistory.value)
+  connectionHistory.value = data
   persistentStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(data))
   window.electronAPI?.ssh?.saveHistory?.(data)
 }
 function pushConnectionHistory(profileId) {
-  connectionHistory.value = [profileId, ...connectionHistory.value.filter((id) => id !== profileId)]
+  const id = String(profileId || '')
+  connectionHistory.value = [
+    { id, lastConnectedAt: Date.now() },
+    ...connectionHistory.value.filter((entry) => entry.id !== id),
+  ]
   saveConnectionHistory()
 }
 function removeConnectionHistory(profileId) {
-  connectionHistory.value = connectionHistory.value.filter((id) => id !== profileId)
+  const id = String(profileId || '')
+  connectionHistory.value = connectionHistory.value.filter((entry) => entry.id !== id)
   saveConnectionHistory()
 }
 const connectionDialogVisible = ref(false)
@@ -1619,8 +1785,10 @@ const expandedFolderIds = ref(loadExpandedFolderIds())
 const saving = ref(false)
 const connecting = ref(false)
 const connectingId = ref('')
+const disconnectingProfileIds = ref(new Set())
 const terminalHost = ref(null)
 const sftpDropRef = ref(null)
+const sftpPreviewGridRef = ref(null)
 const miniSftpRef = ref(null)
 const activeTerminal = ref(null)
 const mountedTerminalKey = ref('')
@@ -1638,11 +1806,24 @@ const dragInsertPos = ref('')
 const sftpDragOver = ref(false)
 const miniSftpDragOver = ref(false)
 const miniSftpMenu = reactive({ visible: false, x: 0, y: 0, row: null })
+const sftpViewMenu = reactive({ visible: false, x: 0, y: 0, row: null })
 const terminalContext = reactive({ visible: false, x: 0, y: 0, tab: null })
 const sftpSortField = ref('type')
 const sftpSortOrder = ref('asc')
 const transferQueue = ref([])
 const transferPanelExpanded = ref(true)
+const fileTypeIcons = reactive({})
+const pendingFileTypeIcons = new Set()
+const remoteFilePreviews = reactive({})
+const resolvedRemotePreviews = new Set()
+const pendingRemotePreviews = new Set()
+const remotePreviewQueue = []
+let remotePreviewWorkers = 0
+let remotePreviewReorderFrame = 0
+const activeRemotePreviewTasks = new Map()
+const remotePreviewDirectoryByProfile = new Map()
+const remotePreviewGenerationByProfile = new Map()
+const fileOpeningPath = ref('')
 const remoteImportDialogVisible = ref(false)
 const remoteImporting = ref(false)
 const remoteImportSaving = ref(false)
@@ -1676,15 +1857,25 @@ const savingPreset = ref(false)
 const dirDownloadVisible = ref(false)
 const dirDownloadName = ref('')
 const dirDownloadRow = ref(null)
+const dirDownloadScope = ref('main')
 const dirDownloadAutoExtract = ref(false)
 const dirDownloadStatus = ref('confirm')
 const dirDownloadStage = ref('')
 const dirDownloadPercent = ref(0)
 const dirDownloadError = ref('')
 const dirDownloadLocalPath = ref('')
+const mediaPlayerVisible = ref(false)
+const mediaPreparingPath = ref('')
+const mediaElementRef = ref(null)
+const mediaPlayback = reactive({ token: '', itemToken: '', filename: '', url: '', streamUrl: '', transcodeUrl: '', mime: '', audioOnly: false, ffmpegAvailable: false, transcoding: false, message: '', items: [], currentIndex: 0, transcodeCapabilities: { audio: false, video: false }, closing: false })
+const imagePreviewVisible = ref(false)
+const imagePreviewPreparingPath = ref('')
+const wallpaperSettingPath = ref('')
+const imagePreview = reactive({ token: '', items: [], currentIndex: 0, cachedIndices: [], scope: 'main' })
 let monitorTimer = null
 const BANDWIDTH_MAX_POINTS = 30
 const extractDialogVisible = ref(false)
+const extractScope = ref('main')
 const extractFileName = ref('')
 const extractTargetDir = ref('')
 const extractDeleteAfter = ref(false)
@@ -1696,6 +1887,7 @@ const extractDirPickerPath = ref('/')
 const extractDirPickerItems = ref([])
 const extractDirPickerLoading = ref(false)
 const compressDialogVisible = ref(false)
+const compressScope = ref('main')
 const compressDirName = ref('')
 const compressFormat = ref('tar.gz')
 const compressOutputName = ref('')
@@ -1719,7 +1911,7 @@ let unsubscribeCloudSync = null
 let unsubscribeSftpDrop = null
 
 const connectedProfiles = computed(() => profiles.value
-  .filter((profile) => profile.status === 'connected')
+  .filter((profile) => profile.status === 'connected' && !disconnectingProfileIds.value.has(profile.id))
   .sort((left, right) => {
     const leftTime = Date.parse(left.connectedAt || '') || 0
     const rightTime = Date.parse(right.connectedAt || '') || 0
@@ -1728,8 +1920,12 @@ const connectedProfiles = computed(() => profiles.value
   }))
 const historyProfiles = computed(() => {
   return connectionHistory.value
-    .map((id) => profiles.value.find((p) => p.id === id))
+    .map((entry) => {
+      const profile = profiles.value.find((item) => String(item.id) === entry.id)
+      return profile ? { ...profile, lastConnectedAt: entry.lastConnectedAt } : null
+    })
     .filter(Boolean)
+    .sort((left, right) => right.lastConnectedAt - left.lastConnectedAt)
 })
 const activeProfile = computed(() => profiles.value.find((profile) => profile.id === activeConnectionId.value) || null)
 const activeState = computed(() => stateFor(activeConnectionId.value))
@@ -1746,9 +1942,9 @@ const bandwidthHistory = computed({ get: () => activeState.value.bandwidthHistor
 const bandwidthPrevSnapshot = computed({ get: () => activeState.value.bandwidthPrevSnapshot, set: (value) => { activeState.value.bandwidthPrevSnapshot = value } })
 const bandwidthPrevTime = computed({ get: () => activeState.value.bandwidthPrevTime, set: (value) => { activeState.value.bandwidthPrevTime = value } })
 const activeTerminalTab = computed(() => activeState.value.terminals.find((tab) => tab.id === activeState.value.activeTerminalId) || null)
+const activeMiniSftpTab = activeTerminalTab
 const activeTunnels = computed(() => tunnels.value.filter((tunnel) => tunnel.profileId === activeConnectionId.value))
-const sortedRemoteFiles = computed(() => {
-  const files = activeState.value.remoteFiles || []
+function sortRemoteItems(files = []) {
   const field = sftpSortField.value
   const asc = sftpSortOrder.value === 'asc'
   return [...files].sort((a, b) => {
@@ -1772,7 +1968,14 @@ const sortedRemoteFiles = computed(() => {
     }
     return 0
   })
-})
+}
+const sortedRemoteFiles = computed(() => sortRemoteItems(activeState.value.remoteFiles || []))
+const sortedMiniRemoteFiles = computed(() => sortRemoteItems(activeMiniSftpTab.value?.remoteFiles || []))
+const imagePreviewCurrent = computed(() => imagePreview.items[imagePreview.currentIndex] || null)
+const cachedImagePreviewItems = computed(() => imagePreview.items.slice(
+  Math.max(0, imagePreview.currentIndex - 5),
+  Math.min(imagePreview.items.length, imagePreview.currentIndex + 6),
+))
 const flattenedFolders = computed(() => flattenFolders())
 const selectedNodeKey = computed(() => selectedTreeType.value === 'root' ? 'root' : `${selectedTreeType.value}:${selectedTreeId.value}`)
 const visibleTreeNodes = computed(() => {
@@ -1795,6 +1998,7 @@ onMounted(async () => {
   window.addEventListener('pointerdown', closeConnectionContextMenu)
   window.addEventListener('blur', closeConnectionContextMenu)
   window.addEventListener('resize', closeConnectionContextMenu)
+  window.addEventListener('resize', scheduleRemotePreviewQueueReorder)
   unsubscribeShellData = window.electronAPI?.ssh?.onShellData?.((payload) => {
     const terminalKey = `${payload?.profileId || ''}:${payload?.shellId || ''}`
     if (terminalKey === mountedTerminalKey.value && activeTerminal.value) {
@@ -1828,12 +2032,16 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', closeConnectionContextMenu)
   window.removeEventListener('blur', closeConnectionContextMenu)
   window.removeEventListener('resize', closeConnectionContextMenu)
+  window.removeEventListener('resize', scheduleRemotePreviewQueueReorder)
   unsubscribeShellData?.()
   unsubscribeTransferProgress?.()
   unsubscribeCloudSync?.()
   unsubscribeSftpDrop?.()
   disposeTerminal()
+  if (remotePreviewReorderFrame) cancelAnimationFrame(remotePreviewReorderFrame)
   if (monitorTimer) { clearInterval(monitorTimer); monitorTimer = null }
+  closeMediaPlayback()
+  closeImagePreview()
 })
 
 onActivated(async () => {
@@ -1860,6 +2068,14 @@ onDeactivated(() => {
 watch([activeConnectionId, () => activeState.value.workTab, () => activeState.value.activeTerminalId], async () => {
   if (activeState.value.workTab === 'terminal') await mountTerminal()
   else disposeTerminal()
+})
+
+watch([sftpSortField, sftpSortOrder], () => {
+  if (activeState.value.sftpViewMode !== 'preview') return
+  const profileId = activeConnectionId.value
+  const basePath = activeState.value.remotePath
+  activateRemotePreviewDirectory(profileId, basePath, true)
+  loadRemotePreviews(activeState.value.remoteFiles, basePath, profileId)
 })
 
 watch(connectionDialogVisible, (visible) => {
@@ -1911,8 +2127,9 @@ function defaultConnectionState() {
     previousRemotePath: '',
     remoteFiles: [],
     loadingDir: false,
+    sftpViewMode: 'list',
     startingTunnel: false,
-    terminals: [{ id: firstId, shellId: '', title: '终端 1', remotePath: '', previousRemotePath: '' }],
+    terminals: [{ id: firstId, shellId: '', title: '终端 1', remotePath: '', previousRemotePath: '', remoteFiles: [], loadingDir: false }],
     activeTerminalId: firstId,
     terminalSeq: 1,
     monitorData: null,
@@ -2701,14 +2918,36 @@ async function connectProfile(profileId) {
 }
 
 async function disconnectConnection(profileId) {
-  const response = await callSsh('disconnect', profileId)
+  if (disconnectingProfileIds.value.has(profileId)) return
+  const wasActive = activeConnectionId.value === profileId
+  disconnectingProfileIds.value = new Set([...disconnectingProfileIds.value, profileId])
+  if (mountedTerminalKey.value.startsWith(`${profileId}:`)) disposeTerminal()
+  clearRemotePreviewCache(profileId)
+  for (const task of transferQueue.value) {
+    if (task.profileId !== profileId || !['pending', 'running', 'paused'].includes(task.status)) continue
+    task.cancelled = true
+    task.status = 'cancelled'
+  }
+  if (wasActive) {
+    await Promise.allSettled([closeMediaPlayback(), closeImagePreview()])
+    activeConnectionId.value = connectedProfiles.value[0]?.id || ''
+  }
+  let response
+  try {
+    response = await callSsh('disconnect', profileId)
+  } catch (error) {
+    response = { ok: false, error: error?.message || '断开失败' }
+  }
   if (!response?.ok) {
+    disconnectingProfileIds.value = new Set([...disconnectingProfileIds.value].filter((id) => id !== profileId))
+    if (wasActive) activeConnectionId.value = profileId
+    await refreshAll()
     ElMessage.error(response?.error || '断开失败')
     return
   }
-  if (mountedTerminalKey.value.startsWith(`${profileId}:`)) disposeTerminal()
   delete stateByProfile[profileId]
   await refreshAll()
+  disconnectingProfileIds.value = new Set([...disconnectingProfileIds.value].filter((id) => id !== profileId))
 }
 
 async function deleteProfile() {
@@ -3055,7 +3294,7 @@ function addTerminalTab() {
   const state = activeState.value
   state.terminalSeq += 1
   const id = createLocalTerminalId()
-  state.terminals.push({ id, shellId: '', title: `终端 ${state.terminalSeq}`, remotePath: state.homePath || '', previousRemotePath: '' })
+  state.terminals.push({ id, shellId: '', title: `终端 ${state.terminalSeq}`, remotePath: state.homePath || '', previousRemotePath: '', remoteFiles: [], loadingDir: false })
   state.activeTerminalId = id
   loadRemoteDir(state.homePath || '.', { terminalId: id, silent: true })
 }
@@ -3092,7 +3331,7 @@ async function closeTerminalTab(id) {
   if (index >= 0) state.terminals.splice(index, 1)
   if (state.terminals.length === 0) {
     const nextId = createLocalTerminalId()
-    state.terminals.push({ id: nextId, shellId: '', title: '终端 1', remotePath: state.homePath || '', previousRemotePath: '' })
+    state.terminals.push({ id: nextId, shellId: '', title: '终端 1', remotePath: state.homePath || '', previousRemotePath: '', remoteFiles: [], loadingDir: false })
     state.terminalSeq = 1
   }
   if (state.activeTerminalId === id) {
@@ -3385,7 +3624,7 @@ function writeToTerminal(text) {
 }
 
 function followSftpPathInTerminal() {
-  const remotePath = String(activeState.value.remotePath || '').trim()
+  const remotePath = String(sftpScopePath('mini') || '').trim()
   if (!remotePath) return ElMessage.warning('当前 SFTP 路径不可用')
   const escapedPath = remotePath.replace(/'/g, `'"'"'`)
   if (writeToTerminal(`cd '${escapedPath}'\r`)) {
@@ -3393,8 +3632,8 @@ function followSftpPathInTerminal() {
   }
 }
 
-async function copyRemotePath() {
-  const remotePath = String(activeState.value.remotePath || '/').trim() || '/'
+async function copyRemotePath(scope = 'main') {
+  const remotePath = String(sftpScopePath(scope) || '/').trim() || '/'
   await copyText(remotePath, '远程路径已复制')
 }
 
@@ -3670,16 +3909,18 @@ function normalizeRemotePath(value) {
   return `${absolute ? '/' : ''}${parts.join('/')}` || (absolute ? '/' : '.')
 }
 
-async function loadRemoteDir(targetPath = null, { silent = false, terminalId = activeState.value.activeTerminalId } = {}) {
+async function loadRemoteDir(targetPath = null, { silent = false, terminalId = '' } = {}) {
   const profileId = activeConnectionId.value
   if (!profileId) return false
   const state = stateFor(profileId)
-  const terminalTab = state.terminals.find((tab) => tab.id === terminalId)
+  const terminalTab = terminalId ? state.terminals.find((tab) => tab.id === terminalId) : null
   // Vue event handlers receive the DOM event as their first argument when the
   // function is referenced directly. Only strings are valid remote paths.
   const explicitPath = typeof targetPath === 'string' ? targetPath.trim() : ''
-  const requestedPath = explicitPath || state.remotePath || terminalTab?.remotePath || state.homePath || '.'
-  state.loadingDir = true
+  const requestedPath = explicitPath || terminalTab?.remotePath || state.remotePath || state.homePath || '.'
+  if (!terminalTab && state.sftpViewMode === 'preview') activateRemotePreviewDirectory(profileId, requestedPath)
+  if (terminalTab) terminalTab.loadingDir = true
+  else state.loadingDir = true
   try {
     const response = await callSsh('listDir', {
       profileId,
@@ -3695,23 +3936,50 @@ async function loadRemoteDir(targetPath = null, { silent = false, terminalId = a
     if (terminalTab) {
       if (terminalTab.remotePath && terminalTab.remotePath !== resolvedPath) terminalTab.previousRemotePath = terminalTab.remotePath
       terminalTab.remotePath = resolvedPath
+      terminalTab.remoteFiles = (response.data.items || []).filter((item) => !['.', '..'].includes(item.name))
+      loadRemoteFileTypeIcons(terminalTab.remoteFiles)
+      return true
     }
-    if (state.activeTerminalId !== terminalId) return true
     if (state.remotePath && state.remotePath !== resolvedPath) state.previousRemotePath = state.remotePath
     state.remotePath = resolvedPath
     state.remoteFiles = (response.data.items || []).filter((item) => !['.', '..'].includes(item.name))
+    loadRemoteFileTypeIcons(state.remoteFiles)
+    if (state.sftpViewMode === 'preview') loadRemotePreviews(state.remoteFiles, resolvedPath, profileId)
     return true
   } finally {
-    state.loadingDir = false
+    if (terminalTab) terminalTab.loadingDir = false
+    else state.loadingDir = false
   }
 }
 
-async function enterDir(name) {
-  await loadRemoteDir(joinRemote(activeState.value.remotePath, name))
+function sftpScopePath(scope = 'main') {
+  return scope === 'mini'
+    ? (activeMiniSftpTab.value?.remotePath || activeState.value.homePath || '.')
+    : (activeState.value.remotePath || activeState.value.homePath || '.')
 }
 
-async function goUp() {
-  await loadRemoteDir(parentRemote(activeState.value.remotePath))
+function sftpScopeFiles(scope = 'main') {
+  return scope === 'mini' ? (activeMiniSftpTab.value?.remoteFiles || []) : (activeState.value.remoteFiles || [])
+}
+
+async function loadMiniRemoteDir(targetPath = null, options = {}) {
+  const terminalId = activeMiniSftpTab.value?.id
+  if (!terminalId) return false
+  return loadRemoteDir(targetPath, { ...options, terminalId })
+}
+
+async function reloadSftpScope(scope = 'main') {
+  return scope === 'mini' ? loadMiniRemoteDir() : loadRemoteDir()
+}
+
+async function enterDir(name, scope = 'main') {
+  const target = joinRemote(sftpScopePath(scope), name)
+  await (scope === 'mini' ? loadMiniRemoteDir(target) : loadRemoteDir(target))
+}
+
+async function goUp(scope = 'main') {
+  const target = parentRemote(sftpScopePath(scope))
+  await (scope === 'mini' ? loadMiniRemoteDir(target) : loadRemoteDir(target))
 }
 
 function openMiniSftpMenu(event, row) {
@@ -3723,12 +3991,51 @@ function openMiniSftpMenu(event, row) {
   miniSftpMenu.visible = true
 }
 
+function openSftpViewMenu(event, row = null) {
+  const menuHeight = row ? 348 : 80
+  sftpViewMenu.row = row
+  sftpViewMenu.x = Math.max(8, Math.min(event.clientX, window.innerWidth - 184))
+  sftpViewMenu.y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8))
+  sftpViewMenu.visible = true
+}
+
+function openSftpRowMenu(row, _column, event) {
+  event?.preventDefault?.()
+  event?.stopPropagation?.()
+  openSftpViewMenu(event, row)
+}
+
+function runSftpMenuAction(action) {
+  const row = sftpViewMenu.row
+  sftpViewMenu.visible = false
+  sftpViewMenu.row = null
+  if (!row) return
+  if (action === 'open') return enterDir(row.name)
+  if (action === 'preview') return openImagePreview(row)
+  if (action === 'open-file') return openRemoteFile(row)
+  if (action === 'edit') return openFileEditor(row)
+  if (action === 'wallpaper') return setRemoteImageAsWallpaper(row)
+  if (action === 'extract') return openExtractDialog(row)
+  if (action === 'compress') return openCompressDialog(row)
+  if (action === 'download') return row.isDirectory ? downloadDir(row) : downloadFile(row)
+  if (action === 'rename') return renameRemote(row)
+  if (action === 'delete') return deleteRemote(row)
+}
+
+function setSftpViewMode(mode) {
+  activeState.value.sftpViewMode = mode === 'preview' ? 'preview' : 'list'
+  sftpViewMenu.visible = false
+  if (activeState.value.sftpViewMode === 'preview') {
+    loadRemotePreviews(activeState.value.remoteFiles, activeState.value.remotePath, activeConnectionId.value)
+  }
+}
+
 async function editMiniSftpPath() {
   const result = await ElMessageBox.prompt('输入远程目录路径', '打开路径', {
-    inputValue: activeState.value.remotePath || '/',
+    inputValue: sftpScopePath('mini') || '/',
   }).catch(() => null)
   const path = String(result?.value || '').trim()
-  if (path) await loadRemoteDir(path)
+  if (path) await loadMiniRemoteDir(path)
 }
 
 function onMiniSftpDragLeave(event) {
@@ -3742,7 +4049,7 @@ function onMiniSftpDrop(event) {
   if (!files?.length) return
   for (const file of files) {
     const localPath = window.electronAPI?.getPathForFile?.(file) || file.path || ''
-    if (localPath) enqueueUpload(localPath)
+    if (localPath) enqueueUpload(localPath, 'mini')
   }
 }
 
@@ -3750,34 +4057,34 @@ async function runMiniSftpAction(action) {
   const row = miniSftpMenu.row
   miniSftpMenu.visible = false
   miniSftpMenu.row = null
-  if (action === 'open' && row) return enterDir(row.name)
-  if (action === 'edit' && row) return openFileEditor(row)
-  if (action === 'extract' && row) return openExtractDialog(row)
-  if (action === 'compress' && row) return openCompressDialog(row)
-  if (action === 'download' && row) return row.isDirectory ? downloadDir(row) : downloadFile(row)
-  if (action === 'rename' && row) return renameRemote(row)
-  if (action === 'delete' && row) return deleteRemote(row)
-  if (action === 'up') return goUp()
-  if (action === 'refresh') return loadRemoteDir()
+  if (action === 'open' && row) return enterDir(row.name, 'mini')
+  if (action === 'edit' && row) return openFileEditor(row, null, 'mini')
+  if (action === 'extract' && row) return openExtractDialog(row, 'mini')
+  if (action === 'compress' && row) return openCompressDialog(row, 'mini')
+  if (action === 'download' && row) return row.isDirectory ? downloadDir(row, 'mini') : downloadFile(row, 'mini')
+  if (action === 'rename' && row) return renameRemote(row, 'mini')
+  if (action === 'delete' && row) return deleteRemote(row, 'mini')
+  if (action === 'up') return goUp('mini')
+  if (action === 'refresh') return loadMiniRemoteDir()
   if (action === 'path') return editMiniSftpPath()
-  if (action === 'mkdir') return createRemoteDir()
-  if (action === 'new-file') return createRemoteFile()
-  if (action === 'upload') return uploadFile()
+  if (action === 'mkdir') return createRemoteDir('mini')
+  if (action === 'new-file') return createRemoteFile('mini')
+  if (action === 'upload') return uploadFile('mini')
 }
 
-async function createRemoteDir() {
+async function createRemoteDir(scope = 'main') {
   const name = await ElMessageBox.prompt('输入目录名', '新建目录').catch(() => null)
   const dirName = String(name?.value || '').trim()
   if (!dirName) return
-  const response = await callSsh('mkdir', { profileId: activeConnectionId.value, remotePath: joinRemote(activeState.value.remotePath, dirName) })
+  const response = await callSsh('mkdir', { profileId: activeConnectionId.value, remotePath: joinRemote(sftpScopePath(scope), dirName) })
   if (!response?.ok) {
     ElMessage.error(response?.error || '创建目录失败')
     return
   }
-  await loadRemoteDir()
+  await reloadSftpScope(scope)
 }
 
-async function createRemoteFile() {
+async function createRemoteFile(scope = 'main') {
   const result = await ElMessageBox.prompt('输入文件名', '新建文件', {
     inputPlaceholder: '例如 index.html',
   }).catch(() => null)
@@ -3786,23 +4093,23 @@ async function createRemoteFile() {
   if (fileName === '.' || fileName === '..' || /[\\/]/.test(fileName)) {
     return ElMessage.warning('文件名不能包含路径分隔符')
   }
-  if (activeState.value.remoteFiles.some((item) => item.name === fileName)) {
+  if (sftpScopeFiles(scope).some((item) => item.name === fileName)) {
     return ElMessage.warning('当前目录已存在同名文件或文件夹')
   }
   const response = await callSsh('writeRemoteFile', {
     profileId: activeConnectionId.value,
-    remotePath: joinRemote(activeState.value.remotePath, fileName),
+    remotePath: joinRemote(sftpScopePath(scope), fileName),
     content: '',
   })
   if (!response?.ok) return ElMessage.error(response?.error || '新建文件失败')
-  await loadRemoteDir()
+  await reloadSftpScope(scope)
   ElMessage.success('文件已创建')
 }
 
-async function uploadFile() {
+async function uploadFile(scope = 'main') {
   const localPath = await window.electronAPI?.selectSftpUploadFile?.()
   if (!localPath) return
-  enqueueUpload(localPath)
+  enqueueUpload(localPath, scope)
 }
 
 /** 创建传输任务 ID */
@@ -3811,7 +4118,7 @@ function createTransferId() {
 }
 
 /** 将上传任务加入队列并异步执行 */
-function enqueueUpload(localPath) {
+function enqueueUpload(localPath, scope = 'main') {
   const filename = localPath.split(/[\\/]/).pop()
   const transferId = createTransferId()
   const task = {
@@ -3819,7 +4126,8 @@ function enqueueUpload(localPath) {
     type: 'upload',
     filename,
     localPath,
-    remotePath: joinRemote(activeState.value.remotePath, filename),
+    remotePath: joinRemote(sftpScopePath(scope), filename),
+    scope,
     profileId: activeConnectionId.value,
     status: 'pending',
     transferred: 0,
@@ -3832,8 +4140,8 @@ function enqueueUpload(localPath) {
 }
 
 /** 将下载任务加入队列并异步执行 */
-function enqueueDownload(row, localDir) {
-  const remotePath = joinRemote(activeState.value.remotePath, row.name)
+function enqueueDownload(row, localDir, scope = 'main') {
+  const remotePath = joinRemote(sftpScopePath(scope), row.name)
   const transferId = createTransferId()
   const task = {
     id: transferId,
@@ -3842,6 +4150,9 @@ function enqueueDownload(row, localDir) {
     remotePath,
     localDir,
     profileId: activeConnectionId.value,
+    size: row.size || 0,
+    mtime: row.mtime || 0,
+    scope,
     status: 'pending',
     transferred: 0,
     total: row.size || 0,
@@ -3867,13 +4178,15 @@ async function executeTransferTask(task) {
       task.total = response.data?.fileSize || task.total
       task.transferred = task.total
       task.status = 'done'
-      if (activeConnectionId.value === task.profileId) await loadRemoteDir()
+      if (activeConnectionId.value === task.profileId) await reloadSftpScope(task.scope || 'main')
     } else {
       const response = await callSsh('download', {
         profileId: task.profileId,
         remotePath: task.remotePath,
         localDir: task.localDir,
         transferId: task.id,
+        size: task.size,
+        mtime: task.mtime,
       })
       if (!response?.ok) throw new Error(response?.error || '下载失败')
       task.total = response.data?.fileSize || task.total
@@ -3881,14 +4194,43 @@ async function executeTransferTask(task) {
       task.status = 'done'
     }
   } catch (error) {
+    if (task.cancelled) return
     task.status = 'error'
     task.error = error?.message || '传输失败'
   }
 }
 
+async function pauseTransferTask(task) {
+  if (task.type !== 'download' || task.status !== 'running') return
+  const response = await window.electronAPI?.ssh?.pauseTransfer?.(task.id)
+  if (!response?.ok || response.data?.active === false) return ElMessage.warning(response?.error || '下载任务已结束')
+  task.status = 'paused'
+}
+
+async function resumeTransferTask(task) {
+  if (task.type !== 'download' || task.status !== 'paused') return
+  const response = await window.electronAPI?.ssh?.resumeTransfer?.(task.id)
+  if (!response?.ok || response.data?.active === false) return ElMessage.warning(response?.error || '下载任务已结束')
+  task.status = 'running'
+}
+
+async function removeTransferTask(task) {
+  if (task.type === 'download' && (task.status === 'running' || task.status === 'paused')) {
+    const confirmed = await ElMessageBox.confirm('将取消下载并删除未完成的临时文件，是否继续？', '删除下载任务', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    }).then(() => true).catch(() => false)
+    if (!confirmed) return
+    task.cancelled = true
+    await window.electronAPI?.ssh?.cancelTransfer?.(task.id)
+  }
+  transferQueue.value = transferQueue.value.filter((item) => item.id !== task.id)
+}
+
 /** 清除已完成/失败的传输记录 */
 function clearFinishedTransfers() {
-  transferQueue.value = transferQueue.value.filter((t) => t.status === 'running' || t.status === 'pending')
+  transferQueue.value = transferQueue.value.filter((t) => t.status === 'running' || t.status === 'pending' || t.status === 'paused')
 }
 
 /** 使用 window 级别事件监听拖拽上传，确保不被 el-table 内部拦截 */
@@ -3953,14 +4295,15 @@ function setupSftpDropListeners() {
   }
 }
 
-async function downloadFile(row) {
+async function downloadFile(row, scope = 'main') {
   const localDir = await window.electronAPI?.selectOutputDirectory?.()
   if (!localDir) return
-  enqueueDownload(row, localDir)
+  enqueueDownload(row, localDir, scope)
 }
 
-function downloadDir(row) {
+function downloadDir(row, scope = 'main') {
   dirDownloadRow.value = row
+  dirDownloadScope.value = scope
   dirDownloadName.value = row.name
   dirDownloadAutoExtract.value = false
   dirDownloadStatus.value = 'confirm'
@@ -3975,7 +4318,7 @@ async function confirmDirDownload() {
   const localDir = await window.electronAPI?.selectOutputDirectory?.()
   if (!localDir) return
   const row = dirDownloadRow.value
-  const remotePath = joinRemote(activeState.value.remotePath, row.name)
+  const remotePath = joinRemote(sftpScopePath(dirDownloadScope.value), row.name)
   const transferId = createTransferId()
   dirDownloadStatus.value = 'running'
   dirDownloadStage.value = '正在远程压缩...'
@@ -4013,23 +4356,23 @@ function openDirDownloadFolder() {
   dirDownloadVisible.value = false
 }
 
-async function renameRemote(row) {
+async function renameRemote(row, scope = 'main') {
   const result = await ElMessageBox.prompt('输入新名称', '重命名', { inputValue: row.name }).catch(() => null)
   const nextName = String(result?.value || '').trim()
   if (!nextName || nextName === row.name) return
   const response = await callSsh('rename', {
     profileId: activeConnectionId.value,
-    from: joinRemote(activeState.value.remotePath, row.name),
-    to: joinRemote(activeState.value.remotePath, nextName),
+    from: joinRemote(sftpScopePath(scope), row.name),
+    to: joinRemote(sftpScopePath(scope), nextName),
   })
   if (!response?.ok) {
     ElMessage.error(response?.error || '重命名失败')
     return
   }
-  await loadRemoteDir()
+  await reloadSftpScope(scope)
 }
 
-async function deleteRemote(row) {
+async function deleteRemote(row, scope = 'main') {
   const isDirectory = Boolean(row.isDirectory)
   const confirmed = await ElMessageBox.confirm(
     `确定删除“${row.name}”${isDirectory ? '文件夹' : '文件'}？`,
@@ -4047,23 +4390,67 @@ async function deleteRemote(row) {
   }
   const response = await callSsh('delete', {
     profileId: activeConnectionId.value,
-    remotePath: joinRemote(activeState.value.remotePath, row.name),
+    remotePath: joinRemote(sftpScopePath(scope), row.name),
     recursive: isDirectory,
   })
   if (!response?.ok) {
     ElMessage.error(response?.error || '删除失败')
     return
   }
-  await loadRemoteDir()
+  await reloadSftpScope(scope)
 }
 
-async function openFileEditor(row) {
+async function openRemoteFile(row, scope = 'main') {
   if (row.isDirectory) return
-  const remotePath = joinRemote(activeState.value.remotePath, row.name)
-  const inspection = await callSsh('inspectRemoteFile', { profileId: activeConnectionId.value, remotePath })
-  if (!inspection?.ok) {
-    ElMessage.error(inspection?.error || '检测文件类型失败')
-    return
+  if (isImageFile(row.name)) return openImagePreview(row, scope)
+  if (isMediaFile(row.name)) return playRemoteMedia(row, scope)
+  const remotePath = joinRemote(sftpScopePath(scope), row.name)
+  if (fileOpeningPath.value) return
+  fileOpeningPath.value = remotePath
+  try {
+    const inspection = await callSsh('inspectRemoteFile', { profileId: activeConnectionId.value, remotePath })
+    if (!inspection?.ok) return ElMessage.error(inspection?.error || '检测文件类型失败')
+    if (!inspection.data?.binary) return openFileEditor(row, inspection.data, scope)
+
+    const association = await window.electronAPI?.getFileTypeAssociation?.(row.name)
+    if (!association?.supported) {
+      return ElMessage.warning(`本机没有可打开 ${association?.extension || '该类型文件'} 的默认应用，未下载文件`)
+    }
+    if (EXECUTABLE_EXTENSIONS.includes(association.extension)) {
+      const confirmed = await ElMessageBox.confirm(
+        `“${row.name}”属于可执行或脚本文件，打开后可能直接运行其中的代码。确定要临时下载并运行吗？`,
+        '运行远程文件',
+        { type: 'error', confirmButtonText: '下载并运行', cancelButtonText: '取消' },
+      ).catch(() => false)
+      if (!confirmed) return
+    }
+    ElMessage.info(`正在临时下载并打开 ${row.name}`)
+    const downloaded = await callSsh('downloadToTemp', {
+      profileId: activeConnectionId.value,
+      remotePath,
+      purpose: 'open',
+    })
+    if (!downloaded?.ok) return ElMessage.error(downloaded?.error || '临时下载失败')
+    const opened = await window.electronAPI?.openPath?.(downloaded.data.localPath)
+    if (!opened?.ok) return ElMessage.error(opened?.error || '本地应用无法打开该文件')
+    ElMessage.success(`已使用本地默认应用打开 ${row.name}`)
+  } catch (error) {
+    ElMessage.error(error?.message || '打开远程文件失败')
+  } finally {
+    fileOpeningPath.value = ''
+  }
+}
+
+async function openFileEditor(row, knownInspection = null, scope = 'main') {
+  if (row.isDirectory) return
+  const remotePath = joinRemote(sftpScopePath(scope), row.name)
+  let inspection = knownInspection ? { ok: true, data: knownInspection } : null
+  if (!inspection) {
+    inspection = await callSsh('inspectRemoteFile', { profileId: activeConnectionId.value, remotePath })
+    if (!inspection?.ok) {
+      ElMessage.error(inspection?.error || '检测文件类型失败')
+      return
+    }
   }
   if (inspection.data?.binary) {
     const confirmed = await ElMessageBox.confirm(
@@ -4078,10 +4465,425 @@ async function openFileEditor(row) {
 }
 
 const ARCHIVE_EXTENSIONS = ['.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tar.xz', '.txz', '.tar.zst', '.tar', '.zip', '.gz', '.bz2', '.xz', '.7z', '.rar']
+const MEDIA_EXTENSIONS = ['.mp4', '.m4v', '.mov', '.webm', '.ogv', '.ogg', '.mp3', '.m4a', '.aac', '.wav', '.flac', '.opus', '.wma', '.ape', '.oga', '.aif', '.aiff', '.amr', '.ac3', '.dts', '.mka', '.mkv', '.avi', '.wmv', '.flv', '.ts', '.m2ts', '.mpeg', '.mpg', '.vob', '.3gp', '.asf', '.rm', '.rmvb']
+const VIDEO_EXTENSIONS = ['.mp4', '.m4v', '.mov', '.webm', '.ogv', '.mkv', '.avi', '.wmv', '.flv', '.ts', '.m2ts', '.mpeg', '.mpg', '.vob', '.3gp', '.asf', '.rm', '.rmvb']
+const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.avif', '.heic']
+const EXECUTABLE_EXTENSIONS = ['.exe', '.msi', '.msix', '.bat', '.cmd', '.com', '.scr', '.ps1', '.vbs', '.js', '.jse', '.wsf', '.wsh', '.reg', '.lnk']
 
 function isArchiveFile(name) {
   const lower = (name || '').toLowerCase()
   return ARCHIVE_EXTENSIONS.some((ext) => lower.endsWith(ext))
+}
+
+function isMediaFile(name) {
+  const lower = String(name || '').toLowerCase()
+  return MEDIA_EXTENSIONS.some((extension) => lower.endsWith(extension))
+}
+
+function isVideoFile(name) {
+  const lower = String(name || '').toLowerCase()
+  return VIDEO_EXTENSIONS.some((extension) => lower.endsWith(extension))
+}
+
+function isImageFile(name) {
+  const lower = String(name || '').toLowerCase()
+  return IMAGE_EXTENSIONS.some((extension) => lower.endsWith(extension))
+}
+
+function isPreviewableFile(name) {
+  const lower = String(name || '').toLowerCase()
+  return isVideoFile(lower) || isImageFile(lower)
+}
+
+function fileTypeIconKey(filename) {
+  const match = String(filename || '').toLowerCase().match(/(\.[a-z0-9]{1,16})$/i)
+  return match?.[1] || ''
+}
+
+function remoteFileTypeIcon(filename) {
+  return fileTypeIcons[fileTypeIconKey(filename)] || ''
+}
+
+function loadRemoteFileTypeIcons(items) {
+  const extensions = new Map()
+  for (const item of items || []) {
+    if (item.isDirectory) continue
+    const key = fileTypeIconKey(item.name)
+    if (key && !(key in fileTypeIcons) && !pendingFileTypeIcons.has(key)) extensions.set(key, item.name)
+  }
+  for (const [key, filename] of extensions) {
+    pendingFileTypeIcons.add(key)
+    window.electronAPI?.getFileTypeIcon?.(filename)
+      .then((dataUrl) => { fileTypeIcons[key] = dataUrl || '' })
+      .catch(() => { fileTypeIcons[key] = '' })
+      .finally(() => pendingFileTypeIcons.delete(key))
+  }
+}
+
+function remotePreviewKey(row, basePath = activeState.value.remotePath, profileId = activeConnectionId.value) {
+  return `${profileId}\u0000${joinRemote(basePath || '/', row.name)}\u0000${Number(row.size) || 0}\u0000${Number(row.mtime) || 0}`
+}
+
+function clearRemotePreviewCache(profileId) {
+  activateRemotePreviewDirectory(profileId, '', true)
+  const prefix = `${profileId}\u0000`
+  for (const key of Object.keys(remoteFilePreviews)) {
+    if (key.startsWith(prefix)) delete remoteFilePreviews[key]
+  }
+  for (const key of [...resolvedRemotePreviews]) {
+    if (key.startsWith(prefix)) resolvedRemotePreviews.delete(key)
+  }
+  for (const key of [...pendingRemotePreviews]) {
+    if (key.startsWith(prefix)) pendingRemotePreviews.delete(key)
+  }
+  remotePreviewDirectoryByProfile.delete(profileId)
+}
+
+function activateRemotePreviewDirectory(profileId, basePath, force = false) {
+  const directory = String(basePath || '')
+  const previousDirectory = remotePreviewDirectoryByProfile.get(profileId)
+  if (!force && previousDirectory === directory) return remotePreviewGenerationByProfile.get(profileId) || 0
+  const generation = (remotePreviewGenerationByProfile.get(profileId) || 0) + 1
+  remotePreviewDirectoryByProfile.set(profileId, directory)
+  remotePreviewGenerationByProfile.set(profileId, generation)
+  for (let index = remotePreviewQueue.length - 1; index >= 0; index -= 1) {
+    const task = remotePreviewQueue[index]
+    if (task.profileId !== profileId) continue
+    remotePreviewQueue.splice(index, 1)
+    pendingRemotePreviews.delete(task.key)
+  }
+  for (const task of activeRemotePreviewTasks.values()) {
+    if (task.profileId !== profileId || !isVideoFile(task.row.name)) continue
+    window.electronAPI?.ssh?.cancelThumbnail?.(task.requestId).catch?.(() => {})
+  }
+  return generation
+}
+
+function remoteFilePreview(row) {
+  if (!row || row.isDirectory || !isPreviewableFile(row.name)) return ''
+  return remoteFilePreviews[remotePreviewKey(row)] || ''
+}
+
+function remotePreviewTaskPriority(task) {
+  const grid = sftpPreviewGridRef.value
+  const isCurrentDirectory = task.profileId === activeConnectionId.value
+    && task.basePath === String(activeState.value.remotePath || '/')
+  if (!grid || !isCurrentDirectory) return [2, task.listIndex]
+
+  const card = grid.querySelector(`[data-preview-index="${task.listIndex}"]`)
+  if (!card) return [2, task.listIndex]
+  const gridRect = grid.getBoundingClientRect()
+  const cardRect = card.getBoundingClientRect()
+  const viewportTop = Math.max(0, gridRect.top)
+  const viewportBottom = Math.min(window.innerHeight, gridRect.bottom)
+  const viewportLeft = Math.max(0, gridRect.left)
+  const viewportRight = Math.min(window.innerWidth, gridRect.right)
+  const visible = cardRect.bottom > viewportTop
+    && cardRect.top < viewportBottom
+    && cardRect.right > viewportLeft
+    && cardRect.left < viewportRight
+  if (visible) return [0, cardRect.top, cardRect.left]
+
+  const verticalDistance = cardRect.bottom <= viewportTop
+    ? viewportTop - cardRect.bottom
+    : Math.max(0, cardRect.top - viewportBottom)
+  const horizontalDistance = cardRect.right <= viewportLeft
+    ? viewportLeft - cardRect.right
+    : Math.max(0, cardRect.left - viewportRight)
+  return [1, verticalDistance + horizontalDistance, cardRect.top, cardRect.left]
+}
+
+function reorderRemotePreviewQueue() {
+  const priorities = new Map()
+  for (const task of remotePreviewQueue) priorities.set(task.requestId, remotePreviewTaskPriority(task))
+  remotePreviewQueue.sort((left, right) => {
+    const leftPriority = priorities.get(left.requestId)
+    const rightPriority = priorities.get(right.requestId)
+    const length = Math.max(leftPriority.length, rightPriority.length)
+    for (let index = 0; index < length; index += 1) {
+      const difference = (leftPriority[index] || 0) - (rightPriority[index] || 0)
+      if (difference) return difference
+    }
+    return left.listIndex - right.listIndex
+  })
+}
+
+function scheduleRemotePreviewQueueReorder() {
+  if (remotePreviewReorderFrame) cancelAnimationFrame(remotePreviewReorderFrame)
+  remotePreviewReorderFrame = requestAnimationFrame(() => {
+    remotePreviewReorderFrame = 0
+    reorderRemotePreviewQueue()
+    pumpRemotePreviewQueue()
+  })
+}
+
+function remotePreviewConcurrencyLimit(nextTask) {
+  const sizes = [nextTask, ...activeRemotePreviewTasks.values()]
+    .map((task) => Math.max(0, Number(task?.row?.size) || 0))
+  const largestSize = Math.max(0, ...sizes)
+  const mb = 1024 * 1024
+  if (largestSize <= 2 * mb) return 8
+  if (largestSize <= 10 * mb) return 7
+  if (largestSize <= 50 * mb) return 6
+  if (largestSize <= 200 * mb) return 5
+  if (largestSize <= 500 * mb) return 4
+  return 3
+}
+
+function pumpRemotePreviewQueue() {
+  // Submit in viewport order while scaling concurrency down for large source files.
+  while (remotePreviewQueue.length) {
+    const concurrencyLimit = remotePreviewConcurrencyLimit(remotePreviewQueue[0])
+    if (remotePreviewWorkers >= concurrencyLimit) break
+    const task = remotePreviewQueue.shift()
+    remotePreviewWorkers += 1
+    activeRemotePreviewTasks.set(task.requestId, task)
+    const resourceMethod = isImageFile(task.row.name)
+      ? window.electronAPI?.ssh?.imageResource
+      : window.electronAPI?.ssh?.mediaThumbnail
+    Promise.resolve(resourceMethod?.({
+      profileId: task.profileId,
+      remotePath: task.remotePath,
+      size: task.row.size,
+      mtime: task.row.mtime,
+      variant: 'thumbnail',
+      requestId: task.requestId,
+    }) || { ok: false }).then((response) => {
+      const stillCurrent = remotePreviewGenerationByProfile.get(task.profileId) === task.generation
+        && remotePreviewDirectoryByProfile.get(task.profileId) === task.basePath
+      if (stillCurrent && response?.ok && response.data?.dataUrl) {
+        remoteFilePreviews[task.key] = response.data.dataUrl
+        resolvedRemotePreviews.add(task.key)
+      }
+    }).catch(() => {}).finally(() => {
+      activeRemotePreviewTasks.delete(task.requestId)
+      pendingRemotePreviews.delete(task.key)
+      remotePreviewWorkers -= 1
+      pumpRemotePreviewQueue()
+    })
+  }
+}
+
+function loadRemotePreviews(items, basePath = activeState.value.remotePath, profileId = activeConnectionId.value) {
+  const normalizedBasePath = String(basePath || '/')
+  const generation = activateRemotePreviewDirectory(profileId, normalizedBasePath)
+  // The grid renders sortedRemoteFiles, so enqueue that exact order as well.
+  for (const [listIndex, row] of sortRemoteItems(items || []).slice(0, 300).entries()) {
+    if (row.isDirectory || !isPreviewableFile(row.name)) continue
+    const key = remotePreviewKey(row, basePath, profileId)
+    if (resolvedRemotePreviews.has(key) || pendingRemotePreviews.has(key)) continue
+    pendingRemotePreviews.add(key)
+    remotePreviewQueue.push({
+      key,
+      row,
+      profileId,
+      basePath: normalizedBasePath,
+      listIndex,
+      generation,
+      requestId: `preview-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      remotePath: joinRemote(basePath || '/', row.name),
+    })
+  }
+  nextTick(scheduleRemotePreviewQueueReorder)
+}
+
+function chromiumCanPlay(mime, audioOnly) {
+  const element = document.createElement(audioOnly ? 'audio' : 'video')
+  return Boolean(element.canPlayType(mime))
+}
+
+async function openImagePreview(row, scope = 'main') {
+  const remotePath = joinRemote(sftpScopePath(scope), row.name)
+  if (imagePreviewPreparingPath.value) return
+  imagePreviewPreparingPath.value = remotePath
+  await closeImagePreview()
+  try {
+    const queueRows = sortRemoteItems(sftpScopeFiles(scope)).filter((item) => !item.isDirectory && isImageFile(item.name))
+    const response = await window.electronAPI?.ssh?.prepareImagePreview?.({
+      profileId: activeConnectionId.value,
+      remotePath,
+      items: queueRows.map((item) => ({
+        filename: item.name,
+        remotePath: joinRemote(sftpScopePath(scope), item.name),
+        size: item.size,
+        mtime: item.mtime,
+      })),
+    })
+    if (!response?.ok) return ElMessage.error(response?.error || '无法准备图片预览')
+    Object.assign(imagePreview, {
+      token: response.data?.token || '',
+      items: response.data?.items || [],
+      currentIndex: response.data?.startIndex || 0,
+      cachedIndices: response.data?.cachedIndices || [],
+      scope,
+    })
+    if (!imagePreview.items.length) return ElMessage.warning('当前文件夹没有可预览的图片')
+    imagePreviewVisible.value = true
+  } catch (error) {
+    ElMessage.error(error?.message || '无法打开图片预览')
+  } finally {
+    imagePreviewPreparingPath.value = ''
+  }
+}
+
+async function selectImagePreviewItem(index) {
+  const nextIndex = Number(index)
+  if (!Number.isInteger(nextIndex) || !imagePreview.items[nextIndex] || nextIndex === imagePreview.currentIndex) return
+  imagePreview.currentIndex = nextIndex
+  const cached = new Set(imagePreview.cachedIndices)
+  for (let itemIndex = Math.max(0, nextIndex - 5); itemIndex <= Math.min(imagePreview.items.length - 1, nextIndex + 5); itemIndex += 1) cached.add(itemIndex)
+  imagePreview.cachedIndices = [...cached].sort((left, right) => left - right)
+  const response = await window.electronAPI?.ssh?.focusImagePreview?.({ token: imagePreview.token, index: nextIndex })
+  if (!response?.ok) ElMessage.error(response?.error || '图片加载失败')
+}
+
+function showPreviousImage() {
+  if (imagePreview.currentIndex > 0) selectImagePreviewItem(imagePreview.currentIndex - 1)
+}
+
+function showNextImage() {
+  if (imagePreview.currentIndex < imagePreview.items.length - 1) selectImagePreviewItem(imagePreview.currentIndex + 1)
+}
+
+async function closeImagePreview() {
+  const token = imagePreview.token
+  imagePreviewVisible.value = false
+  imagePreview.token = ''
+  imagePreview.items = []
+  imagePreview.currentIndex = 0
+  imagePreview.cachedIndices = []
+  if (token) await window.electronAPI?.ssh?.closeImagePreview?.(token)
+}
+
+async function setRemoteImageAsWallpaper(row, scope = imagePreview.scope || 'main') {
+  if (!row) return
+  const remotePath = row.remotePath || joinRemote(sftpScopePath(scope), row.name || row.filename)
+  if (!isImageFile(remotePath) || wallpaperSettingPath.value) return
+  wallpaperSettingPath.value = remotePath
+  try {
+    const response = await window.electronAPI?.ssh?.setRemoteWallpaper?.({
+      profileId: activeConnectionId.value,
+      remotePath,
+      size: row.size,
+      mtime: row.mtime,
+    })
+    if (!response?.ok) return ElMessage.error(response?.error || '设置壁纸失败')
+    ElMessage.success(`壁纸已保存并应用：${response.data?.localPath || '图片\\ranTerminal'}`)
+  } catch (error) {
+    ElMessage.error(error?.message || '设置壁纸失败')
+  } finally {
+    wallpaperSettingPath.value = ''
+  }
+}
+
+async function playRemoteMedia(row, scope = 'main') {
+  const remotePath = joinRemote(sftpScopePath(scope), row.name)
+  if (mediaPreparingPath.value) return
+  mediaPreparingPath.value = remotePath
+  await closeMediaPlayback()
+  try {
+    const queueRows = sortRemoteItems(sftpScopeFiles(scope)).filter((item) => !item.isDirectory && isMediaFile(item.name))
+    const startIndex = Math.max(0, queueRows.findIndex((item) => item.name === row.name))
+    const response = await window.electronAPI?.ssh?.prepareMedia?.({
+      profileId: activeConnectionId.value,
+      remotePath,
+      items: queueRows.map((item) => ({
+        filename: item.name,
+        remotePath: joinRemote(sftpScopePath(scope), item.name),
+        size: item.size,
+      })),
+      startIndex,
+      preferExternal: true,
+    })
+    if (!response?.ok) return ElMessage.error(response?.error || '无法准备媒体播放')
+    const data = response.data || {}
+    if (data.mode === 'external') {
+      ElMessage.success(`已使用 ${data.player?.name || '本地播放器'} 打开 ${data.count || queueRows.length} 个媒体文件`)
+      return
+    }
+    Object.assign(mediaPlayback, {
+      token: data.token,
+      items: data.items || [],
+      currentIndex: data.startIndex || 0,
+      transcodeCapabilities: data.transcodeCapabilities || { audio: false, video: false },
+      closing: false,
+    })
+    if (!mediaPlayback.items.length) return ElMessage.error('当前目录没有可播放的媒体文件')
+    mediaPlayerVisible.value = true
+    selectMediaQueueItem(mediaPlayback.currentIndex)
+  } catch (error) {
+    ElMessage.error(error?.message || '无法启动媒体播放')
+  } finally {
+    mediaPreparingPath.value = ''
+  }
+}
+
+function selectMediaQueueItem(index) {
+  const nextIndex = Number(index)
+  const item = mediaPlayback.items[nextIndex]
+  if (!item) return
+  mediaElementRef.value?.pause?.()
+  const nativeSupported = chromiumCanPlay(item.mime, item.audioOnly)
+  const ffmpegAvailable = item.audioOnly
+    ? mediaPlayback.transcodeCapabilities.audio
+    : mediaPlayback.transcodeCapabilities.video
+  Object.assign(mediaPlayback, {
+    currentIndex: nextIndex,
+    itemToken: item.token,
+    filename: item.filename,
+    streamUrl: item.streamUrl,
+    transcodeUrl: item.transcodeUrl,
+    mime: item.mime,
+    audioOnly: Boolean(item.audioOnly),
+    ffmpegAvailable: Boolean(ffmpegAvailable),
+    transcoding: !nativeSupported && Boolean(ffmpegAvailable),
+    url: nativeSupported ? item.streamUrl : ffmpegAvailable ? item.transcodeUrl : '',
+    message: nativeSupported
+      ? '支持拖动进度和分段读取'
+      : ffmpegAvailable
+        ? '原格式不受支持，已自动使用兼容格式播放'
+        : 'Chromium 不支持该媒体格式，且 FFmpeg 转码不可用',
+  })
+  nextTick(() => mediaElementRef.value?.play?.().catch(() => {}))
+}
+
+function playPreviousMedia() {
+  if (mediaPlayback.currentIndex > 0) selectMediaQueueItem(mediaPlayback.currentIndex - 1)
+}
+
+function playNextMedia() {
+  if (mediaPlayback.currentIndex < mediaPlayback.items.length - 1) {
+    selectMediaQueueItem(mediaPlayback.currentIndex + 1)
+  } else {
+    mediaPlayback.message = '当前目录媒体已播放完毕'
+  }
+}
+
+function handleMediaPlaybackError() {
+  if (mediaPlayback.closing) return
+  if (!mediaPlayerVisible.value || mediaPlayback.transcoding) {
+    if (mediaPlayerVisible.value) mediaPlayback.message = '媒体流播放失败，请检查网络连接或 FFmpeg 编码器支持'
+    return
+  }
+  if (!mediaPlayback.ffmpegAvailable) {
+    mediaPlayback.message = 'Chromium 无法解码该媒体，且未检测到可用的 FFmpeg'
+    return
+  }
+  mediaPlayback.transcoding = true
+  mediaPlayback.message = '原始媒体解码失败，已切换为 FFmpeg 实时转码'
+  mediaPlayback.url = mediaPlayback.transcodeUrl
+  nextTick(() => mediaElementRef.value?.play?.().catch(() => {}))
+}
+
+async function closeMediaPlayback() {
+  const token = mediaPlayback.token
+  mediaPlayback.closing = true
+  mediaElementRef.value?.pause?.()
+  mediaPlayback.url = ''
+  mediaPlayback.token = ''
+  mediaPlayback.items = []
+  mediaPlayback.currentIndex = 0
+  if (token) await window.electronAPI?.ssh?.closeMedia?.(token)
 }
 
 function getArchiveType(name) {
@@ -4119,7 +4921,8 @@ function buildExtractCommand(filePath, targetDir, archiveType) {
   }
 }
 
-function openExtractDialog(row) {
+function openExtractDialog(row, scope = 'main') {
+  extractScope.value = scope
   extractFileName.value = row.name
   extractTargetDir.value = ''
   extractDeleteAfter.value = false
@@ -4130,7 +4933,7 @@ function openExtractDialog(row) {
 }
 
 async function openExtractDirPicker() {
-  const startPath = extractTargetDir.value.trim() || activeState.value.remotePath || '/'
+  const startPath = extractTargetDir.value.trim() || sftpScopePath(extractScope.value) || '/'
   extractDirPickerVisible.value = true
   await loadExtractDirPicker(startPath)
 }
@@ -4175,7 +4978,7 @@ async function doExtract() {
   const archiveType = getArchiveType(fileName)
   if (!archiveType) { ElMessage.error('不支持的压缩格式'); return }
 
-  const filePath = joinRemote(activeState.value.remotePath, fileName)
+  const filePath = joinRemote(sftpScopePath(extractScope.value), fileName)
   const targetDir = extractTargetDir.value.trim()
   const cmd = buildExtractCommand(filePath, targetDir, archiveType)
   if (!cmd) { ElMessage.error('无法构建解压命令'); return }
@@ -4210,7 +5013,7 @@ async function doExtract() {
         await callSsh('exec', activeConnectionId.value, `rm -f '${filePath}'`)
         extractLog.value += `已删除 ${fileName}\n`
       }
-      await loadRemoteDir()
+      await reloadSftpScope(extractScope.value)
     } else {
       extractLog.value += '\n❌ 解压失败\n'
       extractStatus.value = 'error'
@@ -4227,7 +5030,8 @@ function formatExtension(format) {
   return map[format] || '.tar.gz'
 }
 
-function openCompressDialog(row) {
+function openCompressDialog(row, scope = 'main') {
+  compressScope.value = scope
   compressDirName.value = row.name
   compressFormat.value = 'tar.gz'
   compressOutputName.value = row.name + '.tar.gz'
@@ -4277,7 +5081,7 @@ async function doCompress() {
   const dirName = compressDirName.value
   const format = compressFormat.value
   const outputName = compressOutputName.value.trim() || dirName + formatExtension(format)
-  const parentDir = activeState.value.remotePath
+  const parentDir = sftpScopePath(compressScope.value)
   const dirPath = dirName
   const outputPath = joinRemote(parentDir, outputName)
 
@@ -4317,7 +5121,7 @@ async function doCompress() {
         await callSsh('exec', activeConnectionId.value, `rm -rf '${joinRemote(parentDir, dirName)}'`)
         compressLog.value += `已删除 ${dirName}\n`
       }
-      await loadRemoteDir()
+      await reloadSftpScope(compressScope.value)
     } else {
       compressLog.value += '\n❌ 压缩失败\n'
       compressStatus.value = 'error'
@@ -4360,6 +5164,10 @@ function formatMtime(value) {
 function formatDate(value) {
   if (!value) return '-'
   return new Date(value).toLocaleString()
+}
+
+function formatConnectionTime(value) {
+  return value ? formatDate(value) : '未记录'
 }
 </script>
 
@@ -4928,7 +5736,7 @@ function formatDate(value) {
 .mini-sftp-empty { padding: 52px 12px; color: #94a3b8; font-size: 12px; line-height: 1.8; text-align: center; }
 .mini-sftp-drop-hint { position: absolute; inset: 0; z-index: 3; display: grid; place-content: center; justify-items: center; gap: 10px; background: rgba(239,246,255,.94); color: #2563eb; font-size: 13px; line-height: 1.55; text-align: center; pointer-events: none; }
 .mini-sftp-drop-hint .el-icon { font-size: 30px; }
-.mini-sftp-context-menu { position: fixed; z-index: 5000; width: 168px; border: 1px solid #e2e8f0; border-radius: 10px; background: rgba(255,255,255,.98); padding: 5px; box-shadow: 0 16px 42px rgba(15,23,42,.18); }
+.mini-sftp-context-menu { position: fixed; z-index: 5000; width: 168px; max-height: calc(100vh - 16px); overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 10px; background: rgba(255,255,255,.98); padding: 5px; box-shadow: 0 16px 42px rgba(15,23,42,.18); }
 .mini-sftp-context-menu button { display: block; width: 100%; border: 0; border-radius: 7px; background: transparent; padding: 8px 10px; color: #334155; font-size: 12px; text-align: left; cursor: pointer; }
 .mini-sftp-context-menu button:hover { background: #eff6ff; color: #2563eb; }
 .mini-sftp-context-menu button.is-danger { color: #ef4444; }
@@ -5170,6 +5978,7 @@ function formatDate(value) {
   color: #334155;
 }
 .file-name:hover { color: #2563eb; }
+.file-type-icon { display: block; flex: 0 0 16px; width: 16px; height: 16px; object-fit: contain; }
 .sftp-drop-zone {
   position: relative;
   border: 2px solid transparent;
@@ -5276,6 +6085,7 @@ function formatDate(value) {
 }
 .transfer-status.is-pending { color: #94a3b8; }
 .transfer-status.is-running { color: #2563eb; }
+.transfer-status.is-paused { color: #d97706; }
 .transfer-status.is-done { color: #16a34a; }
 .transfer-status.is-error { color: #dc2626; }
 .transfer-size-info {
@@ -5288,8 +6098,89 @@ function formatDate(value) {
   font-size: 11px;
   color: #dc2626;
 }
+.transfer-actions { display: inline-flex; align-items: center; flex-shrink: 0; }
+.transfer-actions :deep(.el-button) { margin-left: 2px; padding: 3px 5px; }
+.sftp-view-menu button.is-active { background: #dbeafe; color: #1d4ed8; font-weight: 700; }
+.sftp-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  align-content: start;
+  gap: 14px;
+  min-height: 560px;
+  max-height: 560px;
+  overflow: auto;
+  padding: 4px;
+}
+.sftp-preview-card {
+  display: flex;
+  min-width: 0;
+  aspect-ratio: 1 / 1;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  padding: 9px;
+  color: #334155;
+  text-align: left;
+  cursor: default;
+  transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease;
+}
+.sftp-preview-card:hover { border-color: #93c5fd; box-shadow: 0 8px 22px rgba(37, 99, 235, .12); transform: translateY(-1px); }
+.sftp-preview-thumb {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #f1f5f9;
+  color: #94a3b8;
+}
+.sftp-preview-thumb > img:not(.sftp-preview-type-icon) { width: 100%; height: 100%; object-fit: contain; }
+.sftp-preview-thumb > .el-icon { font-size: 54px; }
+.sftp-preview-type-icon { width: 48px; height: 48px; object-fit: contain; }
+.sftp-preview-video-badge { position: absolute; right: 6px; bottom: 6px; border-radius: 999px; background: rgba(15, 23, 42, .75); padding: 2px 7px; color: #fff; font-size: 10px; }
+.sftp-preview-card > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.sftp-preview-card > small { color: #94a3b8; font-size: 10px; }
+.sftp-preview-empty { grid-column: 1 / -1; padding: 80px 0; color: #94a3b8; text-align: center; }
+.sftp-image-layout { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 12px; min-height: 420px; }
+.sftp-image-stage { position: relative; display: flex; min-width: 0; min-height: 420px; align-items: center; justify-content: center; overflow: hidden; border-radius: 12px; background: #020617; }
+.sftp-image-stage > img { display: block; max-width: 100%; max-height: 72vh; object-fit: contain; }
+.sftp-image-nav { position: absolute; z-index: 2; top: 50%; transform: translateY(-50%); opacity: .82; }
+.sftp-image-nav.is-prev { left: 14px; }
+.sftp-image-nav.is-next { right: 14px; }
+.sftp-image-count { position: absolute; right: 12px; bottom: 10px; border-radius: 999px; background: rgba(15,23,42,.72); padding: 4px 10px; color: #fff; font-size: 11px; }
+.sftp-image-queue { max-height: 72vh; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; padding: 6px; }
+.sftp-image-queue button { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 8px; width: 100%; border: 0; border-radius: 8px; background: transparent; padding: 6px; color: #475569; text-align: left; cursor: pointer; }
+.sftp-image-queue button:hover { background: #eaf2ff; color: #2563eb; }
+.sftp-image-queue button.is-active { background: #dbeafe; color: #1d4ed8; }
+.sftp-image-queue button > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.sftp-image-queue-thumb { display: grid; width: 44px; height: 34px; place-items: center; overflow: hidden; border-radius: 6px; background: #e2e8f0; }
+.sftp-image-queue-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.sftp-image-preload { position: fixed; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+.sftp-image-preload img { width: 1px; height: 1px; }
+.sftp-media-layout { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 12px; min-height: 180px; }
+.sftp-media-player { display: flex; min-width: 0; flex-direction: column; gap: 12px; }
+.sftp-media-video { width: 100%; max-height: 68vh; border-radius: 10px; background: #020617; outline: none; }
+.sftp-media-audio { width: 100%; margin: 18px 0 8px; }
+.sftp-media-controls { display: flex; align-items: center; justify-content: center; gap: 12px; color: #64748b; font-size: 12px; }
+.sftp-media-meta { display: flex; align-items: center; gap: 8px; color: #64748b; font-size: 12px; }
+.sftp-media-queue { max-height: 68vh; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; padding: 6px; }
+.sftp-media-queue-title { padding: 7px 8px 9px; color: #64748b; font-size: 12px; font-weight: 700; }
+.sftp-media-queue button { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 7px; width: 100%; border: 0; border-radius: 7px; background: transparent; padding: 8px; color: #475569; text-align: left; cursor: pointer; }
+.sftp-media-queue button:hover { background: #eaf2ff; color: #2563eb; }
+.sftp-media-queue button.is-active { background: #dbeafe; color: #1d4ed8; }
+.sftp-media-queue button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.sftp-media-queue button small { color: #94a3b8; font-size: 10px; }
 
 @media (max-width: 900px) {
+  .sftp-image-layout { grid-template-columns: 1fr; }
+  .sftp-image-queue { max-height: 190px; }
+  .sftp-media-layout { grid-template-columns: 1fr; }
+  .sftp-media-queue { max-height: 190px; }
   .remote-import-manager {
     grid-template-columns: 1fr;
   }

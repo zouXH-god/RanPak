@@ -25,7 +25,7 @@ func Init(dbPath string) error {
 		return err
 	}
 
-	if err := db.AutoMigrate(&models.User{}, &models.SyncData{}, &models.ServerSettings{}, &models.SyncDevice{}, &models.SyncOperation{}, &models.SyncAccountState{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.SyncData{}, &models.ServerSettings{}, &models.SyncDevice{}, &models.SyncOperation{}, &models.SyncAccountState{}, &models.ControlDevice{}); err != nil {
 		return err
 	}
 
