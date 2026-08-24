@@ -51,6 +51,7 @@ const CloudManagement = () => import('../pages/CloudManagement.vue')
 const RemoteControl = () => import('../pages/RemoteControl.vue')
 const SftpFileEditorWindow = () => import('../pages/SftpFileEditorWindow.vue')
 const CollectionTerminalWindow = () => import('../pages/CollectionTerminalWindow.vue')
+const BrowserIsolation = () => import('../pages/BrowserIsolation.vue')
 
 export default createRouter({
   history: createWebHistory(),
@@ -110,6 +111,7 @@ export default createRouter({
     { path: '/sftp-file-editor', name: 'sftpFileEditor', component: SftpFileEditorWindow, meta: { title: 'SFTP 文件编辑器', overlay: true } },
     { path: '/collection-terminal', name: 'collectionTerminal', component: CollectionTerminalWindow, meta: { title: '集合终端', overlay: true } },
     { path: '/clicker', name: 'clicker', component: Clicker, meta: { title: '模拟点击' } },
+    { path: '/browser-isolation', name: 'browserIsolation', component: BrowserIsolation, meta: { title: '隔离浏览器' } },
     { path: '/standups', name: 'standups', component: Standups, meta: { title: 'Standups' } },
     { path: '/calendar', name: 'calendar', component: Calendar, meta: { title: 'My Calendar' } },
     { path: '/settings', name: 'settings', component: Settings, meta: { title: 'Settings' } },

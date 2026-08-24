@@ -13,6 +13,7 @@ const { CodexSshBridgeManager } = require('./services/codex-ssh-bridge');
 const localStore = require('./services/local-store');
 const badgeHistoryAssets = require('./services/badge-history-assets');
 const { findFileAssociation } = require('./services/file-associations');
+const { BrowserIsolationService } = require('./services/browser-isolation');
 const syncCrypto = require('./services/sync-crypto');
 const syncV2 = require('./services/cloud-sync-v2');
 const controlAgent = require('./services/remote-control/control-agent');
@@ -77,6 +78,8 @@ let sshMediaService;
 let codexSshBridge;
 let memeProcess = null;
 let appQuitting = false;
+let browserIsolationService;
+const browserExecutableIconCache = new Map();
 const systemFileIconCache = new Map();
 const systemFileAssociationCache = new Map();
 let childShortcutSignature = '';
@@ -84,6 +87,35 @@ const registeredChildShortcuts = new Set();
 const weatherCache = new Map();
 const WEATHER_CACHE_TTL = 15 * 60 * 1000;
 const APP_ICON_PATH = path.join(__dirname, 'assets', 'icons', 'icon.png');
+
+function getBrowserIsolationService() {
+    if (!browserIsolationService) browserIsolationService = new BrowserIsolationService();
+    return browserIsolationService;
+}
+
+async function browserIconDataUrl(executablePath) {
+    if (browserExecutableIconCache.has(executablePath)) return browserExecutableIconCache.get(executablePath);
+    try {
+        const icon = await app.getFileIcon(executablePath, { size: 'normal' });
+        const dataUrl = icon.isEmpty() ? '' : icon.toDataURL();
+        browserExecutableIconCache.set(executablePath, dataUrl);
+        return dataUrl;
+    } catch {
+        browserExecutableIconCache.set(executablePath, '');
+        return '';
+    }
+}
+
+function quoteShortcutArg(value) {
+    const text = String(value);
+    if (text && !/[\s"]/u.test(text)) return text;
+    return `"${text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1')}"`;
+}
+
+function shortcutFileName(value) {
+    const name = String(value || '').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/[. ]+$/g, '').trim();
+    return (name || '隔离浏览器').slice(0, 120);
+}
 
 if (process.platform === 'win32') {
     app.setAppUserModelId('com.ranpak.app');
@@ -2674,6 +2706,52 @@ ipcMain.handle('storage:list', async (_event, type) => { try{return {ok:true,dat
 ipcMain.handle('storage:get', async (_event, type, id) => { try{return {ok:true,data:localStore.get(String(type),String(id))}}catch(e){return {ok:false,error:e.message}} });
 ipcMain.handle('storage:put', async (_event, type, id, value) => { try{return {ok:true,data:localStore.put(String(type),String(id),value)}}catch(e){return {ok:false,error:e.message}} });
 ipcMain.handle('storage:delete', async (_event, type, id) => { try{return {ok:true,data:localStore.remove(String(type),String(id))}}catch(e){return {ok:false,error:e.message}} });
+ipcMain.handle('browser-isolation:list', async () => {
+    try {
+        const data = getBrowserIsolationService().list();
+        data.browsers = await Promise.all(data.browsers.map(async (browser) => ({
+            ...browser,
+            iconDataUrl: await browserIconDataUrl(browser.executablePath),
+        })));
+        return { ok: true, data };
+    }
+    catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('browser-isolation:create', async (_event, payload) => {
+    try { return { ok: true, data: getBrowserIsolationService().create(payload) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('browser-isolation:update', async (_event, id, payload) => {
+    try { return { ok: true, data: getBrowserIsolationService().update(String(id), payload) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('browser-isolation:delete', async (_event, id, options) => {
+    try { return { ok: true, data: getBrowserIsolationService().remove(String(id), options) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('browser-isolation:open', async (_event, id) => {
+    try { return { ok: true, data: getBrowserIsolationService().open(String(id)) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.handle('browser-isolation:create-desktop-shortcut', async (_event, id) => {
+    try {
+        if (process.platform !== 'win32') throw new Error('桌面快捷方式功能目前仅支持 Windows');
+        const launch = getBrowserIsolationService().prepareLaunch(String(id));
+        const displayName = launch.profile.isDefault ? launch.browser.name : launch.profile.name;
+        const shortcutPath = path.join(app.getPath('desktop'), `${shortcutFileName(displayName)}.lnk`);
+        const operation = fs.existsSync(shortcutPath) ? 'update' : 'create';
+        const written = shell.writeShortcutLink(shortcutPath, operation, {
+            target: launch.command,
+            cwd: path.dirname(launch.command),
+            args: launch.args.map(quoteShortcutArg).join(' '),
+            description: launch.profile.isDefault ? `使用系统资料启动 ${launch.browser.name}` : `启动 RanPak 隔离区：${launch.profile.name}`,
+            icon: launch.command,
+            iconIndex: 0,
+        });
+        if (!written) throw new Error('系统未能写入桌面快捷方式');
+        return { ok: true, data: { shortcutPath, updated: operation === 'update' } };
+    } catch (e) { return { ok: false, error: e.message }; }
+});
 ipcMain.handle('badge-history:load', async () => {
     try {
         const origin = new URL(process.env.RAN_PAK_API_BASE_URL || 'http://127.0.0.1:8000/api').origin;

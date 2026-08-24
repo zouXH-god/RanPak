@@ -314,6 +314,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
         migrateLegacyLocalStorage: (entries) => ipcRenderer.invoke('storage:migrate-legacy-local-storage', entries),
         onChanged: (callback) => { const listener=(_event,payload)=>callback(payload); ipcRenderer.on('storage:changed',listener); return ()=>ipcRenderer.removeListener('storage:changed',listener) },
     },
+    browserIsolation: {
+        list: () => ipcRenderer.invoke('browser-isolation:list'),
+        create: (payload) => ipcRenderer.invoke('browser-isolation:create', payload),
+        update: (id, payload) => ipcRenderer.invoke('browser-isolation:update', id, payload),
+        delete: (id, options) => ipcRenderer.invoke('browser-isolation:delete', id, options),
+        open: (id) => ipcRenderer.invoke('browser-isolation:open', id),
+        createDesktopShortcut: (id) => ipcRenderer.invoke('browser-isolation:create-desktop-shortcut', id),
+    },
     badgeHistory: {
         load: () => ipcRenderer.invoke('badge-history:load'),
         save: (records) => ipcRenderer.invoke('badge-history:save', records),
