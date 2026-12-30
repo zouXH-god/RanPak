@@ -32,14 +32,20 @@ function imageMime(bytes) {
 function imageSources(item) {
   const sources = [];
   const add = (source, label = '图片') => { if (typeof source === 'string' && source && sources.length < 16 && !sources.some(row => row.source === source)) sources.push({ source, label }); };
-  const walk = (node, depth = 0) => {
+  const walk = (node, depth = 0, index = 0) => {
     if (!node || depth > 12 || sources.length >= 16) return;
-    if (Array.isArray(node)) { node.forEach(value => walk(value, depth + 1)); return; }
+    if (Array.isArray(node)) { node.forEach((value, i) => walk(value, depth + 1, i)); return; }
     if (typeof node === 'string') {
       for (const match of node.matchAll(/!\[([^\]]*)\]\(<?([^\n]+?)>?\)/g)) add(match[2].replace(/\s+"[^"]*"$/, ''), match[1] || '图片');
       return;
     }
     if (typeof node !== 'object') return;
+    if (['encrypted_content', 'encryptedContent', 'input_audio', 'inputAudio'].includes(node.type)) return;
+    if ((node.fileId || node.file_id) && !node.savedPath && !node.result && !node.url && !node.path &&
+        ['imageGeneration', 'image', 'input_image', 'inputImage'].includes(node.type) && sources.length < 16) {
+      sources.push({ source: '', fileIndex: node.type === 'imageGeneration' ? 0 : index, label: '图片附件' });
+      return;
+    }
     if (node.type === 'imageView') add(node.path, path.basename(node.path || '') || '查看的图片');
     else if (node.type === 'imageGeneration') {
       if (node.savedPath) add(node.savedPath, '生成的图片');
@@ -49,7 +55,7 @@ function imageSources(item) {
         (node.data ? `data:${node.mimeType || node.mime_type || 'image/png'};base64,${node.data}` : ''), '图片');
     }
     for (const [key, value] of Object.entries(node)) {
-      if (!['data', 'url', 'image_url', 'savedPath', 'path'].includes(key) && !(node.type === 'imageGeneration' && key === 'result')) walk(value, depth + 1);
+      if (!['data', 'url', 'image_url', 'savedPath', 'path', 'encrypted_content', 'encryptedContent'].includes(key) && !(node.type === 'imageGeneration' && key === 'result')) walk(value, depth + 1);
     }
   };
   walk(item); return sources;
@@ -58,6 +64,8 @@ function imageSources(item) {
 // Keep image bytes out of history/event envelopes; images are fetched on demand.
 function stripImageBytes(item) {
   return JSON.parse(JSON.stringify(item, (key, value) => {
+    if (key === 'encrypted_content' || key === 'encryptedContent') return undefined;
+    if (['encrypted_content', 'encryptedContent', 'input_audio', 'inputAudio'].includes(value?.type) && value !== item) return { type: value.type };
     if (typeof value === 'string') {
       if (/^data:image\//.test(value) || (['data', 'result'].includes(key) && /^[A-Za-z0-9+/=\r\n]+$/.test(value) && imageMime(Buffer.from(value, 'base64')))) return '';
       return value.replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g, '');

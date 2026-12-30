@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ranpak-cloud/database"
+	"ranpak-cloud/middleware"
 	"ranpak-cloud/models"
 	"ranpak-cloud/services"
 
@@ -29,7 +30,11 @@ func requireControlDevice(c *gin.Context) (*models.ControlDevice, bool) {
 	}
 	var device models.ControlDevice
 	userID := c.MustGet("userId").(uint)
-	if database.DB.Where("user_id=? AND device_id=? AND revoked_at IS NULL", userID, deviceID).First(&device).Error != nil ||
+	err := database.DB.Where("user_id=? AND device_id=? AND revoked_at IS NULL", userID, deviceID).First(&device).Error
+	if middleware.DatabaseUnavailable(c, err) {
+		return nil, false
+	}
+	if err != nil ||
 		subtle.ConstantTimeCompare([]byte(device.TokenHash), []byte(controlTokenHash(token))) != 1 {
 		c.JSON(http.StatusForbidden, gin.H{"code": 403, "message": "控制设备未注册、已撤销或凭证无效"})
 		return nil, false
@@ -65,7 +70,9 @@ func RegisterControlDevice(c *gin.Context) {
 		}
 		existing.Platform, existing.AppVersion = req.Platform, req.AppVersion
 		existing.Capabilities, existing.LastSeenAt = string(capabilities), now
-		database.DB.Save(&existing)
+		if middleware.DatabaseUnavailable(c, database.DB.Save(&existing).Error) {
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{"code": 200, "data": controlDeviceJSON(existing)})
 		return
 	}
@@ -87,7 +94,9 @@ func ListControlDevices(c *gin.Context) {
 		return
 	}
 	var rows []models.ControlDevice
-	database.DB.Where("user_id=? AND revoked_at IS NULL", device.UserID).Order("created_at").Find(&rows)
+	if middleware.DatabaseUnavailable(c, database.DB.Where("user_id=? AND revoked_at IS NULL", device.UserID).Order("created_at").Find(&rows).Error) {
+		return
+	}
 	out := make([]gin.H, 0, len(rows))
 	for _, row := range rows {
 		value := controlDeviceJSON(row)

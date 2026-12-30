@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"errors"
+	"gorm.io/gorm"
 	"net/http"
 	"strings"
 
@@ -17,6 +19,16 @@ type Claims struct {
 	Role      models.UserRole `json:"role"`
 	TokenType string          `json:"tokenType,omitempty"`
 	jwt.RegisteredClaims
+}
+
+// A database outage cannot establish that an account or device was revoked.
+func DatabaseUnavailable(c *gin.Context, err error) bool {
+	if err == nil || errors.Is(err, gorm.ErrRecordNotFound) {
+		return false
+	}
+	c.Header("Retry-After", "1")
+	c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"code": 503, "message": "云端数据库暂时不可用，请稍后重试"})
+	return true
 }
 
 func JWTAuth(secret string) gin.HandlerFunc {
@@ -53,12 +65,18 @@ func JWTAuth(secret string) gin.HandlerFunc {
 
 		// 验证用户是否仍然存在
 		var user models.User
-		if err := database.DB.First(&user, claims.UserID).Error; err != nil {
+		if err := database.DB.First(&user, claims.UserID).Error; DatabaseUnavailable(c, err) {
+			return
+		} else if err != nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "message": "用户不存在"})
 			c.Abort()
 			return
 		}
 
+		if user.Status != models.StatusActive {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 403, "message": "账号不可用"})
+			return
+		}
 		c.Set("userId", claims.UserID)
 		c.Set("username", claims.Username)
 		c.Set("role", claims.Role)

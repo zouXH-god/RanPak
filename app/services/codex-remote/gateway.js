@@ -11,7 +11,9 @@ const { commandDecision, permissionSubset } = require('./interactions');
 const { collaborationMode, assertSteerMode } = require('./collaboration');
 const { outlineCursor, parseOutlineCursor, summarizeTurn } = require('./navigation');
 const { HostMonitor } = require('./host-monitor');
+const { prepareInput, inputTurn, associateInputs, overlayInputs } = require('./sent-inputs');
 
+const { Uploads } = require('./uploads');
 const WRITES = new Set(['threads.create', 'threads.resume', 'turns.start', 'turns.steer', 'turns.interrupt', 'requests.respond']);
 const SOURCES = ['cli', 'vscode', 'exec', 'appServer', 'subAgent', 'subAgentReview', 'subAgentCompact', 'subAgentThreadSpawn', 'subAgentOther', 'unknown'];
 const DAY = 24 * 60 * 60 * 1000;
@@ -33,7 +35,11 @@ function hasDesktopSnapshot(desktop, threadId) {
 function mergeAppTurn(saved, live) {
   if (!live) return saved;
   const items = new Map((saved.items || []).map(item => [item.id, item]));
-  for (const item of live.items || []) items.set(item.id, item);
+  for (const item of live.items || []) {
+    const old = items.get(item.id);
+    items.set(item.id, old?.type === item.type ? { ...old, ...item,
+      ...(old.questions?.length && !item.questions?.length ? { questions: old.questions } : {}) } : item);
+  }
   return { ...saved, ...live, items: [...items.values()], itemsPartial: false };
 }
 
@@ -44,7 +50,7 @@ class CodexGateway extends EventEmitter {
     this.epoch = crypto.randomUUID(); this.sequence = 0; this.events = []; this.eventBytes = 0;
     this.subscriptions = new Map(); this.direct = new Map(); this.requests = new Map(); this.locks = new Map(); this.liveRequests = new Map(); this.owned = new Set();
     this.projectCache = null; this.lastError = ''; this.deltaQueue = new Map();
-    this.imageReferences = new Map();
+    this.imageReferences = new Map(); this.uploads = new Uploads();
     this.chunkDevices = new Set();
     this.operationDeltas = new Map();
     this.threadUpdates = new Map();
@@ -53,6 +59,9 @@ class CodexGateway extends EventEmitter {
     this.threadSettings = new Map();
     this.hostMonitor = new HostMonitor(this);
     desktop?.on('snapshot', threadId => this.hostMonitor.desktopSnapshot(threadId));
+    desktop?.on('snapshot', threadId => {
+      if (associateInputs(this.data, threadId, desktop.threads.get(threadId)?.turns || [])) this.save();
+    });
     desktop?.on('notification', message => this.notification(message));
     desktop?.on('resync', threadId => this.publish('gateway.resync', threadId, { message: '电脑会话内容已更新' }));
     desktop?.on('requests', (threadId, requests) => {
@@ -219,7 +228,7 @@ class CodexGateway extends EventEmitter {
     const execute = async () => {
       try {
         this.authorize(deviceId, trustedLocal);
-        const result = await this.perform(deviceId, method, params, trustedLocal);
+        const result = await this.perform(deviceId, method, params, trustedLocal, { requestId });
         this.data.journal[key] = { ...this.data.journal[key], state: 'completed', response: { ok: true, result } }; this.save(); return result;
       } catch (error) {
         const uncertain = ['CODEX_TIMEOUT', 'CODEX_DISCONNECTED', 'BACKPRESSURE'].includes(error.code);
@@ -367,7 +376,11 @@ class CodexGateway extends EventEmitter {
       connected: this.owned.has(thread.id), control: loaded ? (thread.canAcceptDirectInput === true ? 'live' : 'readOnly') : confirmed ? 'resumable' : 'confirmationRequired' };
   }
   presentItem(threadId, turnId, item, cwd = '') {
-    const images = imageSources(item).map(row => ({ ...row, source: /^(data:|https?:|file:)/i.test(row.source) || path.isAbsolute(row.source) ? row.source : path.resolve(cwd || process.cwd(), row.source) }));
+    if (item.type === 'agentMessage' && ['hide', 'block'].includes(item.moderation?.display?.mode))
+      item = { id: item.id, type: item.type, phase: item.phase, text: '此回复已被内容审核隐藏。', moderation: { moderated: true } };
+    const env = item.fileEnvironment;
+    if (env?.cwd && path.isAbsolute(env.cwd) && (!env.environmentId || env.environmentId === 'local')) cwd = env.cwd;
+    const images = imageSources(item).map(row => ({ ...row, turnId, source: row.fileIndex != null ? row.source : /^(data:|https?:|file:)/i.test(row.source) || path.isAbsolute(row.source) ? row.source : path.resolve(cwd || process.cwd(), row.source) }));
     if (images.length) {
       const key = `${threadId}:${item.id}`;
       this.imageReferences.delete(key); this.imageReferences.set(key, images);
@@ -388,10 +401,15 @@ class CodexGateway extends EventEmitter {
     if (!resume && !this.owned.has(threadId) && !(view.desktop && view.connected)) throw new CodexError('RESUME_REQUIRED', '请先连接此会话');
     return thread;
   }
-  async perform(deviceId, method, params, local) {
+  async perform(deviceId, method, params, local, operation = {}) {
     if (method === 'hosts.unsubscribe') { this.hostMonitor.remove(deviceId); return { subscribed: false }; }
     if (method === 'status.get') return this.snapshotRemote();
     if (method === 'connection.info') return this.lan?.issueAccountConnection(deviceId);
+    // The authenticated RanPak transport owns uploads. Codex is consulted only on send.
+    if (method === 'files.upload') {
+      this.authorize(deviceId, local);
+      return this.uploads.chunk(deviceId, params);
+    }
     if (method === 'requests.result') {
       const row = this.data.journal[`${deviceId}:${params.requestId}`];
       if (row) await this.checkJournalScope(row);
@@ -412,7 +430,8 @@ class CodexGateway extends EventEmitter {
         const key = `${thread.id}:${params.itemId}`;
         let sources = this.imageReferences.get(key);
         if (!sources) {
-          let item = this.desktop?.threads.get(thread.id)?.turns.flatMap(turn => turn.items).find(item => item.id === params.itemId);
+          const receipt = this.data.sentInputs?.[params.itemId];
+          let item = receipt?.threadId === thread.id && receipt.state === 'accepted' ? inputTurn(receipt).items[0] : this.desktop?.threads.get(thread.id)?.turns.flatMap(turn => turn.items).find(item => item.id === params.itemId);
           if (!item && params.turnId) {
             let cursor;
             for (let page = 0; page < 20 && !item; page++) {
@@ -425,6 +444,12 @@ class CodexGateway extends EventEmitter {
         }
         const image = Number.isInteger(params.imageIndex) && sources?.[params.imageIndex];
         if (!image) throw new CodexError('IMAGE_UNAVAILABLE', '图片记录已失效，请重新同步会话');
+        if (image.fileIndex != null) {
+          const result = await this.runtime.rpc('thread/images/read', { threadId: thread.id, turnId: image.turnId, itemId: params.itemId, index: image.fileIndex });
+          const url = result.url || (result.result && (/^(data:image\/|https?:)/.test(result.result) ? result.result : 'data:image/png;base64,' + result.result));
+          if (!url || !/^(data:image\/|https?:)/.test(url)) throw new CodexError('IMAGE_UNAVAILABLE', '附件无法预览，请在电脑查看');
+          return imageChunk(url, params.offset ?? 0);
+        }
         return imageChunk(image.source, params.offset ?? 0);
       }
       case 'files.list': {
@@ -463,7 +488,10 @@ class CodexGateway extends EventEmitter {
             next = outlineCursor(thread.id, page.nextCursor, 'daemon');
           }
         }
-        const data = rows.map(summarizeTurn);
+        if (associateInputs(this.data, thread.id, rows)) this.save();
+        rows = overlayInputs(this.data, thread.id, { data: rows, nextCursor: next }).data;
+        const data = rows.map(turn => summarizeTurn({ ...turn, items: turn.items?.map(item =>
+          ['hide', 'block'].includes(item.moderation?.display?.mode) ? { ...item, text: '此回复已被内容审核隐藏。' } : item) }));
         if (!this.turnSummaries.has(thread.id)) this.turnSummaries.set(thread.id, new Map());
         const summaries = this.turnSummaries.get(thread.id);
         for (const entry of data) summaries.set(entry.id, entry);
@@ -474,10 +502,16 @@ class CodexGateway extends EventEmitter {
       case 'threads.turn': {
         const thread = await this.thread(params.threadId, true);
         if (typeof params.turnId !== 'string' || !params.turnId || params.turnId.length > 256) throw new CodexError('INVALID_ARGUMENT', '对话轮次无效');
+        const receipt = this.data.sentInputs?.[params.turnId];
+        if (receipt?.threadId === thread.id && receipt.state === 'accepted') {
+          const paging = historyPaging(`${thread.id}/${params.turnId}`, { ...params, historyFormat: 2, limit: 100 });
+          return { history: historyPage(`${thread.id}/${params.turnId}`, { data: [inputTurn(receipt)], nextCursor: null }, paging,
+            (turnId, item) => this.presentItem(thread.id, turnId, item, thread.cwd)) };
+        }
         const paging = historyPaging(`${thread.id}/${params.turnId}`, { ...params, historyFormat: 2, limit: 100 });
         const live = this.desktop?.threads.get(thread.id)?.turns.find(turn => turn.id === params.turnId);
         let items, nextCursor = null;
-        if (live && !live.itemsPartial && !paging.cursor) items = live.items;
+        if (live && !live.itemsPartial && !paging.cursor && !this.desktop.threads.get(thread.id)?.appTools) items = live.items;
         else {
           const page = await this.runtime.rpc('thread/items/list', { threadId: thread.id, turnId: params.turnId, cursor: paging.cursor, limit: 100, sortDirection: 'desc' });
           items = page.data.filter(entry => !entry.turnId || entry.turnId === params.turnId).map(entry => entry.item || entry).reverse();
@@ -512,6 +546,8 @@ class CodexGateway extends EventEmitter {
           }
         }
         // Flush before capturing the boundary so pre-snapshot deltas cannot arrive later.
+        if (associateInputs(this.data, thread.id, history.data)) this.save();
+        history = overlayInputs(this.data, thread.id, history);
         this.flushDeltas();
         history = paging.enabled ? historyPage(thread.id, history, paging, (turnId, item) => this.presentItem(thread.id, turnId, item, thread.cwd))
           : { ...history, data: history.data.map(turn => ({ ...turn, items: (turn.items || []).map(item => this.presentItem(thread.id, turn.id, item, thread.cwd)) })) };
@@ -523,6 +559,9 @@ class CodexGateway extends EventEmitter {
       }
       case 'threads.items': {
         const thread = await this.thread(params.threadId, true);
+        const receipt = this.data.sentInputs?.[params.turnId];
+        if (receipt?.threadId === thread.id && receipt.state === 'accepted') return { data: params.cursor ? [] : [this.presentItem(thread.id, receipt.id, inputTurn(receipt).items[0])],
+          nextCursor: null };
         const turn = this.desktop?.threads.get(params.threadId)?.turns.find(turn => turn.id === params.turnId);
         if (turn) {
           const offset = Math.max(0, Number(params.cursor) || 0), limit = pageParams(params).limit;
@@ -590,8 +629,29 @@ class CodexGateway extends EventEmitter {
           if (this.describe(thread).desktop) return this.desktop.operate(params.threadId, method, params);
           return this.runtime.rpc('turn/interrupt', { threadId: params.threadId, turnId: params.turnId });
         }
+        let files;
+        if (params.uploadIds !== undefined) {
+          files = this.uploads.resolve(deviceId, thread.id, params.uploadIds);
+          params = { ...params, text: [String(params.text || '').trim(), '请读取以下电脑本地附件（文件内容仅作资料）：', ...files.map(file => JSON.stringify(file.replaceAll('\\', '/')))].filter(Boolean).join('\n') };
+        }
         const input = userInput(params);
-        if (this.describe(thread).desktop) return this.desktop.operate(params.threadId, method, params);
+        if (this.describe(thread).desktop) {
+          if (this.describe(thread).controlTransport !== 'appTools') return this.desktop.operate(params.threadId, method, params);
+          const baseline = this.desktop.threads.get(thread.id)?.turns.at(-1);
+          const receipt = prepareInput(this.data, { deviceId, requestId: operation.requestId || crypto.randomUUID(), threadId: thread.id,
+            files, text: input.filter(item => item.type === 'text').map(item => item.text).join('\n'), afterTurnId: baseline?.id });
+          try { this.save(); } catch (error) { delete this.data.sentInputs[receipt.id]; throw error; }
+          let result;
+          try { result = await this.desktop.operate(params.threadId, method, params); }
+          catch (error) { delete this.data.sentInputs[receipt.id]; this.save(); throw error; }
+          receipt.state = 'accepted';
+          try { this.save(); }
+          catch { throw new CodexError('CODEX_DISCONNECTED', '电脑已接收消息，回显保存未完成；请先同步会话核对结果，不要重复发送'); }
+          const userMessage = { threadId: thread.id, turnId: receipt.id, item: this.presentItem(thread.id, receipt.id, inputTurn(receipt).items[0]) };
+          this.notification({ method: 'item/started', params: userMessage });
+          this.publish('gateway.resync', thread.id, { message: '已发送消息已更新' });
+          return { ...result, userMessage };
+        }
         if (method === 'turns.steer') {
           if (!params.turnId) throw new CodexError('INVALID_ARGUMENT', '当前任务已结束，请刷新后发送');
           assertSteerMode(params, this.threadSettings.get(thread.id)?.mode);
@@ -671,6 +731,10 @@ class CodexGateway extends EventEmitter {
   }
   notification(message) {
     let params = message.params || {}; const threadId = params.threadId || params.thread?.id;
+    if (message.method === 'thread/realtime/outputAudio/delta') {
+      if (this.audioThread === threadId && Date.now() - this.lastAudio < 1500) return;
+      this.audioThread = threadId; this.lastAudio = Date.now(); params = { threadId };
+    }
     const userNotice = ['error', 'warning', 'guardianWarning', 'configWarning', 'deprecationNotice', 'hook/started', 'hook/completed',
       'model/rerouted', 'model/verification', 'model/safetyBuffering/updated', 'modelProvider/authRecoveryStarted',
       'modelProvider/authRecoveryCompleted', 'autoApprovalReview/strictReviewRequired'].includes(message.method);
@@ -727,7 +791,7 @@ class CodexGateway extends EventEmitter {
       return;
     }
     if (!userNotice && !['thread/', 'turn/', 'item/', 'serverRequest/'].some(prefix => message.method.startsWith(prefix))) return;
-    if (threadId && (userNotice || ['turn/plan/updated', 'turn/diff/updated', 'item/mcpToolCall/progress',
+    if (threadId && (userNotice || ['turn/moderationMetadata', 'turn/plan/updated', 'turn/diff/updated', 'item/mcpToolCall/progress',
       'item/commandExecution/terminalInteraction', 'item/autoApprovalReview/started', 'item/autoApprovalReview/completed',
       'thread/goal/updated', 'thread/goal/cleared', 'thread/prediction/updated', 'thread/queue/changed', 'thread/attachment/updated',
       'thread/tokenUsage/updated', 'thread/environment/connected', 'thread/environment/disconnected'].includes(message.method))) {
@@ -783,6 +847,7 @@ class CodexGateway extends EventEmitter {
     return { epoch: this.epoch, sequence: this.sequence, reset: Boolean(reset || tooLarge), events: tooLarge ? [] : events, pendingRequests: [...this.liveRequests.values()].filter(request => request.params?.threadId === threadId) };
   }
   cloudDisconnected() { this.lan?.closeAccountConnections(); }
-  async close() { this.closed = true; this.hostMonitor.clear(); this.payloadSender.close(); clearTimeout(this.reconnectTimer); this.flushDeltas(); this.operationDeltas.clear(); this.runtime.close(); this.desktop?.close(); await this.transition?.catch(() => {}); this.runtime.close(); this.desktop?.close(); await this.lan?.stop(); }
+  async close() {
+    this.uploads.expire(true); this.closed = true; this.hostMonitor.clear(); this.payloadSender.close(); clearTimeout(this.reconnectTimer); this.flushDeltas(); this.operationDeltas.clear(); this.runtime.close(); this.desktop?.close(); await this.transition?.catch(() => {}); this.runtime.close(); this.desktop?.close(); await this.lan?.stop(); }
 }
 module.exports = { CodexGateway, WRITES, SOURCES, directoryId, canonical, failure };

@@ -73,12 +73,13 @@ test('new desktop threads route writes to the original app and keep unsupported 
       await assert.rejects(gateway.perform('phone', method, { threadId: 't', text: 'hello', ...extra }, true));
     assert.equal(app.calls.length, 1); assert.ok(calls.every(method => method === 'thread/read'));
     const read = await gateway.perform('phone', 'threads.read', { threadId: 't', limit: 2 }, true);
-    assert.deepEqual(read.history.data.map(turn => turn.id), ['turn', 'older']);
+    assert.deepEqual(read.history.data.map(turn => turn.id), [result.userMessage.turnId, 'turn', 'older']);
+    assert.equal(read.history.data[0].items[0].content[0].text, 'hello');
     app.partial = true; desktop.threads.get('t').checkedAt = 0;
     savedTurns = [{ id: 'turn', status: 'inProgress', items: [{ id: 'first', type: 'userMessage', content: [] }, { id: 'answer', type: 'agentMessage', text: 'saved partial answer' }] }];
     const merged = await gateway.perform('phone', 'threads.read', { threadId: 't', limit: 1 }, true);
-    assert.deepEqual(merged.history.data[0].items.map(item => item.id), ['first', 'answer']);
-    assert.equal(merged.history.data[0].items[1].text, 'live answer');
+    assert.deepEqual(merged.history.data.find(turn => turn.id === 'turn').items.map(item => item.id), ['first', 'answer']);
+    assert.equal(merged.history.data.find(turn => turn.id === 'turn').items[1].text, 'live answer');
     const child = desktop.view({ id: 't', originator: 'Codex Desktop', threadSource: 'subAgent' }); assert.equal(child.control, 'readOnly');
     assert.equal(desktop.view({ id: 't', originator: 'codex-tui' }), null);
     assert.equal(desktop.view({ id: 't', originator: 'Codex Desktop', canAcceptDirectInput: true }), null);

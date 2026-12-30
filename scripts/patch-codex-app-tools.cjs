@@ -10,7 +10,7 @@ const [input, output] = process.argv.slice(2);
 if (!input || !output || path.resolve(input) === path.resolve(output)) throw Error('Usage: node patch-codex-app-tools.cjs INPUT.asar NEW_OUTPUT.asar');
 if (fs.existsSync(output)) throw Error('Output must be a new file');
 const raw = fs.readFileSync(input), original = asar.getRawHeader(input), header = structuredClone(original.header);
-const replacements = ['app-tools.js', 'desktop.js', 'gateway.js', 'host-monitor.js'];
+const replacements = ['app-tools.js', 'desktop.js', 'gateway.js', 'host-monitor.js', 'sent-inputs.js', 'media.js', 'uploads.js'];
 const directory = header.files.services.files['codex-remote'];
 for (const name of replacements) directory.files[name] ||= {};
 const parts = []; let offset = 0;

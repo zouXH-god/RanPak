@@ -269,8 +269,7 @@ class CodexDesktop extends EventEmitter {
       status: state?.threadRuntimeStatus || thread.status, connected: Boolean(state || row.following),
       collaborationMode: (state?.latestThreadSettings?.collaborationMode ?? state?.latestCollaborationMode)?.mode,
       ...(row.structureError ? { desktopSyncError: { code: row.structureError.code, ...row.structureError.details }, desktopSyncWarning: row.structureError.message } : {}),
-      ...(row.appTools ? { controlTransport: 'appTools', supportedControls: { send: true, steer: true, interrupt: false, images: false, planMode: false, approvals: false },
-        controlWarning: '当前 Codex 桌面接口支持文字发送；停止、图片、计划切换及审批请在电脑处理' } : {}),
+      ...(row.appTools ? { controlTransport: 'appTools', supportedControls: { send: true, steer: true, interrupt: false, images: false, files: true, planMode: false, approvals: false } } : {}),
       control: (!state && thread.canAcceptDirectInput !== true) || (!row.appTools && thread.canAcceptDirectInput === false) || (thread.threadSource || state?.threadSource) === 'subAgent' || thread.attachedToThreadId || thread.parentThreadId || state?.sideConversation ? 'readOnly' : 'live', desktop: true };
   }
   history(id, params) {

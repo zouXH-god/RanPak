@@ -1,9 +1,11 @@
 package database
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"ranpak-cloud/models"
+	"strings"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -18,11 +20,27 @@ func Init(dbPath string) error {
 		return err
 	}
 
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+	// Apply to every pooled connection, including new ones after reconnect.
+	sep := "?"
+	if strings.Contains(dbPath, "?") {
+		sep = "&"
+	}
+	db, err := gorm.Open(sqlite.Open(dbPath+sep+"_pragma=busy_timeout(5000)&_txlock=immediate"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Warn),
 	})
 	if err != nil {
 		return err
+	}
+
+	// Readers (including authentication) must not wait for a sync writer to commit.
+	if dbPath != ":memory:" && !strings.Contains(dbPath, "mode=memory") {
+		var mode string
+		if err := db.Raw("PRAGMA journal_mode=WAL").Scan(&mode).Error; err != nil {
+			return fmt.Errorf("enable SQLite WAL: %w", err)
+		}
+		if !strings.EqualFold(mode, "wal") {
+			return fmt.Errorf("SQLite journal mode: %s", mode)
+		}
 	}
 
 	if err := db.AutoMigrate(&models.User{}, &models.SyncData{}, &models.ServerSettings{}, &models.SyncDevice{}, &models.SyncOperation{}, &models.SyncAccountState{}, &models.ControlDevice{}); err != nil {

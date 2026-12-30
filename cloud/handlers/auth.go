@@ -43,10 +43,14 @@ func Register(c *gin.Context) {
 	}
 
 	var settings models.ServerSettings
-	database.DB.First(&settings, 1)
+	if middleware.DatabaseUnavailable(c, database.DB.First(&settings, 1).Error) {
+		return
+	}
 
 	var userCount int64
-	database.DB.Model(&models.User{}).Count(&userCount)
+	if middleware.DatabaseUnavailable(c, database.DB.Model(&models.User{}).Count(&userCount).Error) {
+		return
+	}
 	isFirstUser := userCount == 0
 
 	if !isFirstUser && !settings.AllowRegistration {
@@ -122,7 +126,9 @@ func Login(c *gin.Context) {
 	}
 
 	var user models.User
-	if err := database.DB.Where("username = ?", req.Username).First(&user).Error; err != nil {
+	if err := database.DB.Where("username = ?", req.Username).First(&user).Error; middleware.DatabaseUnavailable(c, err) {
+		return
+	} else if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "message": "用户名或密码错误"})
 		return
 	}
@@ -132,7 +138,7 @@ func Login(c *gin.Context) {
 		return
 	}
 
-	if user.Status == models.StatusPending {
+	if user.Status != models.StatusActive {
 		c.JSON(http.StatusOK, gin.H{"code": 4003, "message": "账号待审核，请联系管理员"})
 		return
 	}
@@ -205,8 +211,10 @@ func Refresh(c *gin.Context) {
 		return
 	}
 	var user models.User
-	if err := database.DB.First(&user, claims.UserID).Error; err != nil || user.Status != models.StatusActive {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "message": "账号不可用"})
+	if err := database.DB.First(&user, claims.UserID).Error; middleware.DatabaseUnavailable(c, err) {
+		return
+	} else if err != nil || user.Status != models.StatusActive {
+		c.JSON(http.StatusForbidden, gin.H{"code": 403, "message": "账号不可用"})
 		return
 	}
 	accessToken, refreshToken, err := generateTokenPair(user, secret)

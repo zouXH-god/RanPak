@@ -15,7 +15,7 @@
     "test:dns-mcp": "node tests/dns-mcp.test.js",
     "test:mcp-hub": "node tests/mcp-hub.test.js && node tests/mcp-workflow-review.test.js",
     "test:mcp-persistence": "node tests/mcp-persistence.test.js",
-    "test:codex-remote": "node --test tests/codex-remote.test.js",
+    "test:codex-remote": "node --test tests/codex-remote.test.js tests/codex-app-tools.test.js tests/codex-sent-inputs.test.js",
     "test:server-group-renderer-ipc": "set ELECTRON_RUN_AS_NODE=&& electron tests/server-group-renderer-ipc.test.js",
     "test:nginx-batch": "node tests/nginx-batch.test.js",
     "test:server-groups": "node tests/server-groups.test.js && node tests/server-group-mcp.test.js && node tests/server-group-plugins.test.js && node tests/nginx-batch.test.js && node tests/proxy-packages.test.js && node tests/server-group-batch-add.test.js && set ELECTRON_RUN_AS_NODE=1&& electron tests/server-group-storage.test.js",
