@@ -1,0 +1,11 @@
+{
+  "id": "nginx-manager",
+  "name": "Nginx 批量管理",
+  "version": "1.0.2",
+  "description": "站点与配置本地缓存、离线检索、官方源安装及逐机配置维护",
+  "scope": "server-group",
+  "author": "ran-pak",
+  "minAppVersion": "1.0.3",
+  "entry": "component.js",
+  "style": "style.css"
+}

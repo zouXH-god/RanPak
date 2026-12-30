@@ -1,0 +1,11 @@
+{
+  "id": "3proxy-manager",
+  "name": "3proxy 管理",
+  "version": "1.2.1",
+  "description": "官网下载、自定义应用包、SSH 上传、systemd 管理与 HTTP/SOCKS5 代理配置",
+  "scope": "server-group",
+  "author": "ran-pak",
+  "entry": "component.js",
+  "style": "style.css",
+  "capabilities": ["inspect", "submitTask", "settings"]
+}

@@ -46,12 +46,24 @@ async function install() {
 
 async function findCodexExecutable() {
     if (process.platform !== 'win32') return 'codex';
+    const onPath = await run('where.exe', ['codex.exe']);
+    const nativeOnPath = onPath.ok && onPath.stdout.split(/\r?\n/).find(candidate => fs.existsSync(candidate.trim()));
+    if (nativeOnPath) return nativeOnPath.trim();
+    const codexRoot = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+    const standalone = [
+        path.join(codexRoot, 'bin', 'codex.exe'),
+        path.join(codexRoot, 'packages', 'standalone', 'current', 'bin', 'codex.exe'),
+        path.join(codexRoot, 'packages', 'standalone', 'current', 'codex.exe'),
+    ].find(candidate => fs.existsSync(candidate));
+    if (standalone) return standalone;
     const npmRootResult = await runTool('npm', ['root', '--global']);
     if (!npmRootResult.ok || !npmRootResult.stdout) throw new Error('无法定位 Codex CLI 的全局安装目录');
     const target = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
     const platformPackage = process.arch === 'arm64' ? 'codex-win32-arm64' : 'codex-win32-x64';
     const packageRoot = path.join(npmRootResult.stdout.trim(), '@openai', 'codex');
     const candidates = [
+        path.join(packageRoot, 'node_modules', '@openai', platformPackage, 'vendor', target, 'codex', 'codex.exe'),
+        path.join(packageRoot, 'vendor', target, 'codex', 'codex.exe'),
         path.join(packageRoot, 'node_modules', '@openai', platformPackage, 'vendor', target, 'bin', 'codex.exe'),
         path.join(packageRoot, 'vendor', target, 'bin', 'codex.exe'),
     ];
@@ -72,11 +84,13 @@ async function protectSensitiveFile(filePath) {
     if (!acl.ok) throw new Error(`无法保护临时私钥文件权限：${acl.stderr || acl.stdout}`);
 }
 
-function createPrompt(firstRequest, guidance) {
+function createPrompt(firstRequest, guidance, scope = 'ssh') {
     return [
         guidance.trim(),
         '',
-        '本次会话已通过 ran-pak MCP 工具绑定到当前应用中已连接的 SSH 服务器。所有服务器操作必须使用 ranpak_ssh 提供的工具完成，不要运行本机 ssh 命令，不要询问或推测服务器 IP、用户名、密码、私钥或口令。先检查现状，再做最小范围修改。',
+        scope === 'server-group'
+            ? '本次会话通过 ranpak_ssh MCP 绑定到 RanPak 中已授权的服务器组。使用 server_group_* 工具检查和提交任务，所有修改操作需在应用中由用户确认。不要使用本机 ssh，不要索取密码、私钥或口令。'
+            : '本次会话已通过 ran-pak MCP 工具绑定到当前应用中已连接的 SSH 服务器。所有服务器操作必须使用 ranpak_ssh 提供的工具完成，不要运行本机 ssh 命令，不要询问或推测服务器 IP、用户名、密码、私钥或口令。先检查现状，再做最小范围修改。',
         '',
         '用户的第一个要求：',
         firstRequest.trim(),
@@ -87,7 +101,7 @@ async function launchWindows(session, codexExecutable) {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ranpak-codex-'));
     const promptPath = path.join(tempDir, 'prompt.txt');
     const bridgePath = path.join(tempDir, 'bridge.json');
-    const prompt = createPrompt(session.firstRequest, session.guidance);
+    const prompt = createPrompt(session.firstRequest, session.guidance, session.scope);
     fs.writeFileSync(promptPath, prompt, { encoding: 'utf8', mode: 0o600 });
     fs.writeFileSync(bridgePath, JSON.stringify(session.bridge), { encoding: 'utf8', mode: 0o600 });
     await protectSensitiveFile(bridgePath);
@@ -107,13 +121,14 @@ async function launchWindows(session, codexExecutable) {
     return { pid: Number(result.stdout.trim()) };
 }
 
-async function startSession({ bridge, firstRequest = '', guidance = '' }) {
+async function startSession({ bridge, firstRequest = '', guidance = '', scope = 'ssh' }) {
     if (!bridge?.url || !bridge?.token || !bridge?.revokeUrl) throw new Error('ran-pak SSH 会话通道无效');
     if (!firstRequest.trim()) throw new Error('请输入第一个要求');
     if (process.platform !== 'win32') throw new Error('当前版本暂只支持在 Windows 中启动本机 Codex 交互终端');
     const codexExecutable = await findCodexExecutable();
     const launched = await launchWindows({
         bridge,
+        scope,
         firstRequest,
         guidance: guidance || '你是一名谨慎的远程服务器运维助手。',
     }, codexExecutable);

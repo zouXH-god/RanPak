@@ -19,6 +19,7 @@ declare global {
             selectOutputDirectory?: () => Promise<string>
             selectFfmpegBinary?: () => Promise<string>
             selectFfprobeBinary?: () => Promise<string>
+            selectCookieFile?: () => Promise<string>
             selectLive2dDirectory?: () => Promise<string>
             selectLive2dCatalogFile?: () => Promise<string>
             showItemInFolder?: (filePath: string) => Promise<boolean>
@@ -77,6 +78,48 @@ declare global {
                 querySslCertificate?: (payload: any) => Promise<any>
                 loadDevToolStore?: () => Promise<any>
                 saveDevToolStore?: (payload: any) => Promise<any>
+            }
+            serverGroups?: {
+                batchAddServers: (payload: { groupId: string; hosts: string; namePrefix?: string; shared: any }) => Promise<any>
+                retryTask: (payload: { id: string; profileIds: string[] }) => Promise<any>
+                listPluginPackages: (payload: any) => Promise<any>
+                listPluginVersions: (payload: any) => Promise<any>
+                refreshPluginPackages: (payload: any) => Promise<any>
+                downloadPluginPackage: (payload: any) => Promise<any>
+                downloadMatchedPluginPackages: (payload: any) => Promise<any>
+                importPluginPackage: (payload: any) => Promise<any>
+                listPlugins: () => Promise<any>
+                loadPlugin: (id: string) => Promise<any>
+                listBundledPlugins: () => Promise<any>
+                setPluginEnabled: (payload: { id: string; enabled: boolean }) => Promise<any>
+                installPluginFile: () => Promise<any>
+                installPluginUrl: (url: string) => Promise<any>
+                uninstallPlugin: (id: string) => Promise<any>
+                pluginInspect: (payload: any) => Promise<any>
+                pluginSubmitTask: (payload: any) => Promise<any>
+                pluginSubmitScript: (payload: any) => Promise<any>
+                getPluginSettings: (payload: any) => Promise<any>
+                savePluginSettings: (payload: any) => Promise<any>
+                listGroups: () => Promise<any>
+                saveGroup: (payload: any) => Promise<any>
+                deleteGroup: (id: string) => Promise<any>
+                profiles: (groupId: string) => Promise<any>
+                listScripts: () => Promise<any>
+                saveScript: (payload: any) => Promise<any>
+                deleteScript: (id: string) => Promise<any>
+                inspect: (payload: any) => Promise<any>
+                submitTask: (payload: any) => Promise<any>
+                editTask: (payload: any) => Promise<any>
+                confirmTask: (payload: any) => Promise<any>
+                rejectTask: (payload: any) => Promise<any>
+                listTasks: (groupId: string) => Promise<any>
+                getTask: (id: string) => Promise<any>
+                taskLogs: (payload: any) => Promise<any>
+                cancelTask: (id: string) => Promise<any>
+                listBridges: (groupId: string) => Promise<any>
+                closeBridge: (id: string) => Promise<any>
+                startCodex: (payload: any) => Promise<any>
+                onChanged: (callback: (payload: any) => void) => () => void
             }
             ssh?: {
                 listProfiles?: () => Promise<any>

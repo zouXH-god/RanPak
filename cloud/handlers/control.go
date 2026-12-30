@@ -230,8 +230,7 @@ func ControlWebSocket(c *gin.Context) {
 			}
 			continue
 		}
-		allowed := map[string]bool{"command.request": true, "command.result": true, "state.update": true, "session.offer": true, "session.answer": true, "session.close": true, "file.offer": true, "file.accept": true, "file.chunk": true, "file.ack": true, "file.complete": true, "file.cancel": true}
-		if !allowed[incoming.Type] || incoming.TargetDeviceID == "" || incoming.TargetDeviceID == ticket.DeviceID {
+		if !allowedControlMessageType(incoming.Type) || incoming.TargetDeviceID == "" || incoming.TargetDeviceID == ticket.DeviceID {
 			continue
 		}
 		outgoing, _ := json.Marshal(gin.H{
@@ -252,6 +251,17 @@ func ControlWebSocket(c *gin.Context) {
 	conn.Close()
 	<-done
 	database.DB.Model(&models.ControlDevice{}).Where("user_id=? AND device_id=?", ticket.UserID, ticket.DeviceID).Update("last_seen_at", time.Now())
+}
+
+func allowedControlMessageType(messageType string) bool {
+	switch messageType {
+	case "command.request", "command.result", "state.update", "session.offer", "session.answer", "session.close",
+		"file.offer", "file.accept", "file.chunk", "file.ack", "file.complete", "file.cancel",
+		"codex.request", "codex.response", "codex.event":
+		return true
+	default:
+		return false
+	}
 }
 
 func controlDeviceJSON(device models.ControlDevice) gin.H {

@@ -18,7 +18,7 @@
                 :key="`${rowIndex}-${colIndex}`"
                 class="badge-outer"
                 :class="{ 'is-empty-on-export': exporting && !image }"
-                :style="badgeOuterStyle"
+                :style="{ ...badgeOuterStyle, ...badgePositionStyle(rowIndex, colIndex) }"
                 @mouseenter="hoverCell = `${rowIndex},${colIndex}`"
                 @mouseleave="hoverCell = ''"
               >
@@ -75,21 +75,40 @@
             <el-form-item v-if="paper === '自定义'" label="纸张高度" prop="height">
               <el-input-number v-model="layoutForm.height" :min="1" controls-position="right" />
             </el-form-item>
-            <el-form-item label="行数" prop="row">
+            <el-form-item label="吧唧规格">
+              <el-select v-model="badgeSize" @change="syncBadgeSize">
+                <el-option v-for="name in badgeSizeOptions" :key="name" :label="name" :value="name" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="排版方式">
+              <el-radio-group v-model="layoutForm.mode" @change="generateLayout">
+                <el-radio-button label="grid">均匀网格</el-radio-button>
+                <el-radio-button label="staggered">错落排版</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item v-if="layoutForm.mode !== 'staggered'" label="行数" prop="row">
               <el-input-number v-model="layoutForm.row" :min="1" :max="20" controls-position="right" />
             </el-form-item>
-            <el-form-item label="列数" prop="col">
+            <el-form-item v-if="layoutForm.mode !== 'staggered'" label="列数" prop="col">
               <el-input-number v-model="layoutForm.col" :min="1" :max="20" controls-position="right" />
             </el-form-item>
             <el-form-item label="直径(cm)" prop="diam">
-              <el-input-number v-model="layoutForm.diam" :min="0.1" :precision="2" controls-position="right" />
+              <el-input-number v-model="layoutForm.diam" :min="0.1" :max="badgeSizes[badgeSize]?.cut || Infinity" :precision="2" controls-position="right" @change="syncBadgeDiameter" />
             </el-form-item>
             <el-form-item label="边距(cm)" prop="padding">
-              <el-input-number v-model="layoutForm.padding" :min="0" :precision="2" controls-position="right" />
+              <el-input-number v-model="layoutForm.padding" :min="0" :max="badgeSizes[badgeSize] ? (badgeSizes[badgeSize].cut - 0.1) / 2 : Infinity" :precision="2" controls-position="right" @change="syncBadgePadding" />
+            </el-form-item>
+            <el-form-item label="上下外边距(cm)" prop="outerMarginY">
+              <el-input-number v-model="layoutForm.outerMarginY" :min="0" :precision="2" controls-position="right" @change="updateOuterMargin" />
+            </el-form-item>
+            <el-form-item label="左右外边距(cm)" prop="outerMarginX">
+              <el-input-number v-model="layoutForm.outerMarginX" :min="0" :precision="2" controls-position="right" @change="updateOuterMargin" />
             </el-form-item>
             <el-form-item label="边框颜色" prop="color">
               <el-color-picker v-model="layoutForm.color" />
             </el-form-item>
+            <p class="mb-2 text-xs text-gray-500">预设裁切圆 = 直径 + 边距 × 2；上下、左右外边距分别控制每个圆的间隔，不参与规格计算。</p>
+            <p v-if="layoutForm.mode === 'staggered'" class="mb-3 text-xs text-gray-500">列数随纸张宽度增加；隔列少一个并下移半个圆高，可放 {{ proposedBadgeCount }} 个。</p>
           </el-form>
 
           <el-divider />
@@ -138,7 +157,7 @@
                 <div class="min-w-0 flex-1">
                   <div class="truncate text-xs font-medium text-gray-700">{{ item.name }}</div>
                   <div class="mt-1 text-[11px] text-gray-500">
-                    {{ item.layout.row }}×{{ item.layout.col }} / {{ item.layout.diam }}cm / {{ item.paper }}
+                    {{ item.layout.mode === 'staggered' ? `错落 ${item.images?.flat().length || 0} 个` : `${item.layout.row}×${item.layout.col}` }} / 裁切 {{ item.layout.diam }}cm / {{ item.paper }}
                   </div>
                   <div class="mt-2 flex gap-1">
                     <el-button size="small" type="primary" @click="applyHistory(item)">应用</el-button>
@@ -212,13 +231,14 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CopyDocument, Crop, Delete, Edit, List, Plus } from '@element-plus/icons-vue'
 import html2canvas from 'html2canvas'
 import { CircleStencil, Cropper } from 'vue-advanced-cropper'
 import 'vue-advanced-cropper/dist/style.css'
 import SourceCredit from '../components/SourceCredit.vue'
+import { badgeSizes, calculateBadgeLayout, cmTo600Dpi, normalizeBadgeMargins, presetInnerDiameter, presetPadding } from '../utils/badgeLayout'
 
 const paperSizes = {
   A3: { width: 7016, height: 9921 },
@@ -227,20 +247,25 @@ const paperSizes = {
   自定义: { width: 4961, height: 7016 },
 }
 const paperOptions = Object.keys(paperSizes)
+const badgeSizeOptions = [...Object.keys(badgeSizes), '自定义']
 const sources = [
   { name: 'html2canvas', url: 'https://github.com/niklasvh/html2canvas' },
   { name: 'vue-advanced-cropper', url: 'https://github.com/advanced-cropper/vue-advanced-cropper' },
 ]
 
 const paper = ref('A4')
+const badgeSize = ref('58mm')
 const layoutFormRef = ref(null)
 const layoutForm = reactive({
   diam: 6.6,
   padding: 0.2,
+  outerMarginX: 0,
+  outerMarginY: 0,
   width: paperSizes.A4.width,
   height: paperSizes.A4.height,
   row: 4,
   col: 2,
+  mode: 'grid',
   color: '#DDDDDD',
 })
 const submittedLayout = ref({ ...layoutForm })
@@ -254,6 +279,8 @@ const exportForm = reactive({
 const layoutRules = {
   diam: [{ required: true, message: '请输入直径', trigger: 'blur' }],
   padding: [{ required: true, message: '请输入边距', trigger: 'blur' }],
+  outerMarginX: [{ required: true, message: '请输入左右外边距', trigger: 'blur' }],
+  outerMarginY: [{ required: true, message: '请输入上下外边距', trigger: 'blur' }],
   row: [{ required: true, message: '请输入行数', trigger: 'blur' }],
   col: [{ required: true, message: '请输入列数', trigger: 'blur' }],
   color: [{ required: true, message: '请选择边框颜色', trigger: 'blur' }],
@@ -283,7 +310,8 @@ const expandRatio = ref('1:1')
 const expandCenterLock = ref(true)
 const origDims = ref({ width: 0, height: 0 })
 const exporting = ref(false)
-const historyRecords = ref([])
+// Electron IPC 无法克隆 Vue Proxy；历史记录只通过整体赋值更新。
+const historyRecords = shallowRef([])
 const HISTORY_LIMIT = 12
 
 function createGrid(row, col) {
@@ -294,14 +322,37 @@ function cloneData(value) {
   return JSON.parse(JSON.stringify(value))
 }
 
-function cmTo600Dpi(cm) {
-  return (Number(cm) || 0) / 2.54 * 600
-}
-
 function syncPaperSize(value) {
   const size = paperSizes[value] || paperSizes.A4
   layoutForm.width = size.width
   layoutForm.height = size.height
+}
+
+function syncBadgeSize(value) {
+  if (!badgeSizes[value]) return
+  const maxPadding = Number(((badgeSizes[value].cut - 0.1) / 2).toFixed(2))
+  layoutForm.padding = Math.min(layoutForm.padding, maxPadding)
+  layoutForm.diam = presetInnerDiameter(value, layoutForm.padding)
+}
+
+function syncBadgeDiameter() {
+  if (!badgeSizes[badgeSize.value]) return
+  const padding = presetPadding(badgeSize.value, layoutForm.diam)
+  if (padding !== null) layoutForm.padding = padding
+}
+
+function syncBadgePadding() {
+  if (!badgeSizes[badgeSize.value]) return
+  const diameter = presetInnerDiameter(badgeSize.value, layoutForm.padding)
+  if (diameter !== null) layoutForm.diam = diameter
+}
+
+const proposedLayout = computed(() => calculateBadgeLayout(layoutForm))
+const proposedBadgeCount = computed(() => proposedLayout.value?.count || 0)
+const activeLayout = computed(() => calculateBadgeLayout(submittedLayout.value))
+function badgePositionStyle(row, col) {
+  const position = activeLayout.value?.positions[row]?.[col]
+  return position ? { left: `${position.x}px`, top: `${position.y}px` } : {}
 }
 
 function updatePreviewBoxSize() {
@@ -351,24 +402,28 @@ const actionGroupStyle = computed(() => ({
 watch(paper, syncPaperSize)
 
 function validateLayout() {
-  const { row, col, diam, padding, width, height } = layoutForm
-  const actualWidth = cmTo600Dpi(col * (diam + padding * 2))
-  const actualHeight = cmTo600Dpi(row * (diam + padding * 2))
-  if (actualWidth > width) {
-    ElMessage.warning('列数过多，无法排版')
-    return false
+  if (proposedLayout.value?.count) return true
+  ElMessage.warning('当前纸张放不下该尺寸的吧唧，请调整直径、边距或纸张大小')
+  return false
+}
+
+function updateOuterMargin() {
+  if (!validateLayout()) {
+    layoutForm.outerMarginX = submittedLayout.value.outerMarginX || 0
+    layoutForm.outerMarginY = submittedLayout.value.outerMarginY || 0
+    return
   }
-  if (actualHeight > height) {
-    ElMessage.warning('行数过多，无法排版')
-    return false
-  }
-  return true
+  const sameCells = proposedLayout.value.positions.length === images.value.length
+    && proposedLayout.value.positions.every((cells, index) => cells.length === images.value[index]?.length)
+  if (sameCells) submittedLayout.value = { ...submittedLayout.value, outerMarginX: layoutForm.outerMarginX, outerMarginY: layoutForm.outerMarginY }
+  else generateLayout()
 }
 
 function applyLayout() {
+  const positions = proposedLayout.value?.positions || []
   submittedLayout.value = { ...layoutForm }
-  images.value = createGrid(layoutForm.row, layoutForm.col)
-  tempImages.value = createGrid(layoutForm.row, layoutForm.col)
+  images.value = positions.map((cells) => cells.map(() => ''))
+  tempImages.value = positions.map((cells) => cells.map(() => ''))
   nextTick(async () => {
     updatePreviewBoxSize()
   })
@@ -390,7 +445,9 @@ function generateLayout() {
       })
       applyLayout()
     } catch {
-      // user cancelled
+      layoutForm.mode = submittedLayout.value.mode || 'grid'
+      layoutForm.outerMarginX = submittedLayout.value.outerMarginX || 0
+      layoutForm.outerMarginY = submittedLayout.value.outerMarginY || 0
     }
   })
 }
@@ -603,23 +660,26 @@ async function persistHistory() {
   historyRecords.value = Array.isArray(result.data) ? result.data : []
 }
 
-async function createThumbnail() {
-  if (!previewRef.value) return ''
-  await nextTick()
-  const canvas = await html2canvas(previewRef.value, {
-    scale: 0.04,
-    backgroundColor: '#ffffff',
-    onclone: (_doc, element) => {
-      element.style.transform = ''
-    },
-  })
-  return canvas.toDataURL('image/jpeg', 0.72)
+function createThumbnail(sourceCanvas) {
+  if (!sourceCanvas?.width || !sourceCanvas?.height) return ''
+  const thumbnail = document.createElement('canvas')
+  const scale = Math.min(1, 320 / Math.max(sourceCanvas.width, sourceCanvas.height))
+  thumbnail.width = Math.max(1, Math.round(sourceCanvas.width * scale))
+  thumbnail.height = Math.max(1, Math.round(sourceCanvas.height * scale))
+  const context = thumbnail.getContext('2d')
+  context.fillStyle = '#ffffff'
+  context.fillRect(0, 0, thumbnail.width, thumbnail.height)
+  context.drawImage(sourceCanvas, 0, 0, thumbnail.width, thumbnail.height)
+  return thumbnail.toDataURL('image/jpeg', 0.72)
 }
 
-async function saveHistorySnapshot(reason = '导出保存') {
+async function saveHistorySnapshot(reason = '导出保存', sourceCanvas) {
   if (!images.value.length) return
+  const previousRecords = historyRecords.value
   try {
-    const thumbnail = await createThumbnail()
+    let thumbnail = ''
+    try { thumbnail = createThumbnail(sourceCanvas) }
+    catch (error) { console.warn('吧唧历史缩略图生成失败，将继续保存记录', error) }
     const record = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name: `${reason} ${new Date().toLocaleString()}`,
@@ -628,8 +688,8 @@ async function saveHistorySnapshot(reason = '导出保存') {
       layout: cloneData(layoutForm),
       submittedLayout: cloneData(submittedLayout.value),
       exportForm: cloneData(exportForm),
-      images: cloneData(images.value),
-      tempImages: cloneData(tempImages.value),
+      images: images.value.map((row) => [...row]),
+      tempImages: tempImages.value.map((row) => [...row]),
       thumbnail,
     }
     historyRecords.value = [
@@ -639,14 +699,16 @@ async function saveHistorySnapshot(reason = '导出保存') {
     await persistHistory()
   } catch (error) {
     console.error(error)
-    ElMessage.warning('历史记录保存失败，可能是图片数据过大')
+    historyRecords.value = previousRecords
+    ElMessage.warning(`历史记录保存失败：${error?.message || '未知错误'}`)
   }
 }
 
 function applyHistory(record) {
   paper.value = record.paper || 'A4'
-  Object.assign(layoutForm, cloneData(record.layout || paperSizes.A4))
-  submittedLayout.value = cloneData(record.submittedLayout || record.layout || layoutForm)
+  Object.assign(layoutForm, { mode: 'grid', ...normalizeBadgeMargins(cloneData(record.layout || paperSizes.A4)) })
+  badgeSize.value = Object.keys(badgeSizes).find((name) => Math.abs((Number(layoutForm.diam) + Number(layoutForm.padding) * 2) - badgeSizes[name].cut) < 0.001) || '自定义'
+  submittedLayout.value = { mode: 'grid', ...normalizeBadgeMargins(cloneData(record.submittedLayout || record.layout || layoutForm)) }
   Object.assign(exportForm, cloneData(record.exportForm || exportForm))
   images.value = cloneData(record.images || createGrid(submittedLayout.value.row, submittedLayout.value.col))
   tempImages.value = cloneData(record.tempImages || images.value)
@@ -685,7 +747,7 @@ async function exportImage() {
     link.href = canvas.toDataURL(`image/${exportForm.fileType}`, exportForm.quality)
     link.download = `${exportForm.fileName || '吧唧图'}.${exportForm.fileType}`
     link.click()
-    await saveHistorySnapshot('导出保存')
+    await saveHistorySnapshot('导出保存', canvas)
   } catch (error) {
     console.error(error)
     ElMessage.error('导出失败')
@@ -708,20 +770,16 @@ onUnmounted(() => {
 
 <style scoped>
 .preview-sheet {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-evenly;
+  position: relative;
   transform-origin: center;
 }
 
 .badge-row {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  justify-content: space-evenly;
+  display: contents;
 }
 
 .badge-outer {
+  position: absolute;
   display: flex;
   align-items: center;
   justify-content: center;

@@ -1,0 +1,1136 @@
+{
+  "auditedAt": "2026-11-15",
+  "runtimeVersion": "0.169.0",
+  "pathCliVersion": "0.166.0",
+  "schemaSource": "C:/Users/释然/AppData/Roaming/ran-pak-app/codex-remote-schema/codex-cli_0.169.0/",
+  "officialDocumentation": "https://learn.chatgpt.com/docs/app-server",
+  "items": [
+    {
+      "type": "userMessage",
+      "fields": [
+        "clientId",
+        "content"
+      ]
+    },
+    {
+      "type": "hookPrompt",
+      "fields": [
+        "fragments"
+      ]
+    },
+    {
+      "type": "agentMessage",
+      "fields": [
+        "delivery",
+        "memoryCitation",
+        "moderation",
+        "phase",
+        "questions",
+        "text"
+      ]
+    },
+    {
+      "type": "functionCallOutput",
+      "fields": [
+        "name",
+        "namespace",
+        "output"
+      ]
+    },
+    {
+      "type": "plan",
+      "fields": [
+        "text"
+      ]
+    },
+    {
+      "type": "reasoning",
+      "fields": [
+        "content",
+        "summary"
+      ]
+    },
+    {
+      "type": "commandExecution",
+      "fields": [
+        "aggregatedOutput",
+        "command",
+        "commandActions",
+        "cwd",
+        "durationMs",
+        "exitCode",
+        "pluginId",
+        "processId",
+        "scriptPath",
+        "source",
+        "status"
+      ]
+    },
+    {
+      "type": "fileChange",
+      "fields": [
+        "changes",
+        "status"
+      ]
+    },
+    {
+      "type": "mcpToolCall",
+      "fields": [
+        "appContext",
+        "arguments",
+        "durationMs",
+        "error",
+        "mcpAppResourceUri",
+        "mcpAppUi",
+        "pluginId",
+        "readOnlyHint",
+        "result",
+        "server",
+        "status",
+        "tool"
+      ]
+    },
+    {
+      "type": "dynamicToolCall",
+      "fields": [
+        "arguments",
+        "contentItems",
+        "durationMs",
+        "namespace",
+        "status",
+        "success",
+        "tool"
+      ]
+    },
+    {
+      "type": "collabAgentToolCall",
+      "fields": [
+        "agentsStates",
+        "model",
+        "prompt",
+        "reasoningEffort",
+        "receiverThreadIds",
+        "senderThreadId",
+        "status",
+        "tool"
+      ]
+    },
+    {
+      "type": "subAgentActivity",
+      "fields": [
+        "agentPath",
+        "agentThreadId",
+        "kind",
+        "model",
+        "reasoningEffort"
+      ]
+    },
+    {
+      "type": "webSearch",
+      "fields": [
+        "action",
+        "query",
+        "results"
+      ]
+    },
+    {
+      "type": "imageView",
+      "fields": [
+        "path"
+      ]
+    },
+    {
+      "type": "sleep",
+      "fields": [
+        "durationMs"
+      ]
+    },
+    {
+      "type": "imageGeneration",
+      "fields": [
+        "failure",
+        "generationId",
+        "inputImages",
+        "revisedPrompt",
+        "savedPath",
+        "status",
+        "transparentBackground"
+      ]
+    },
+    {
+      "type": "enteredReviewMode",
+      "fields": [
+        "review"
+      ]
+    },
+    {
+      "type": "exitedReviewMode",
+      "fields": [
+        "review"
+      ]
+    },
+    {
+      "type": "contextCompaction",
+      "fields": []
+    }
+  ],
+  "notifications": [
+    {
+      "method": "error",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "error",
+        "threadId",
+        "turnId",
+        "willRetry"
+      ]
+    },
+    {
+      "method": "thread/started",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "thread"
+      ]
+    },
+    {
+      "method": "thread/status/changed",
+      "mobileExplicitHandler": true,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "status",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/readState/changed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "readState",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/archived",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/deleted",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/unarchived",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/closed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/reverted",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    {
+      "method": "skills/changed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": []
+    },
+    {
+      "method": "thread/name/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/section/changed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "sectionId",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/attachment/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "attachmentId",
+        "attachmentType",
+        "identityKey",
+        "operation",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/goal/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "goal",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/prediction/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "result",
+        "sourceTurnId",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/goal/cleared",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/queue/changed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    {
+      "method": "project/changed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "changeType",
+        "projectId"
+      ]
+    },
+    {
+      "method": "thread/project/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "projectId",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/environment/connected",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "environmentId",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/environment/disconnected",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "environmentId",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/settings/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId",
+        "threadSettings"
+      ]
+    },
+    {
+      "method": "thread/tokenUsage/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId",
+        "tokenUsage",
+        "turnId"
+      ]
+    },
+    {
+      "method": "turn/started",
+      "mobileExplicitHandler": true,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId",
+        "turn"
+      ]
+    },
+    {
+      "method": "hook/started",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "run",
+        "threadId"
+      ]
+    },
+    {
+      "method": "turn/completed",
+      "mobileExplicitHandler": true,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId",
+        "turn"
+      ]
+    },
+    {
+      "method": "hook/completed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "run",
+        "threadId"
+      ]
+    },
+    {
+      "method": "turn/diff/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "diff",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "turn/plan/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "plan",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/started",
+      "mobileExplicitHandler": true,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "item",
+        "startedAtMs",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/autoApprovalReview/started",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "action",
+        "review",
+        "reviewId",
+        "startedAtMs",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/autoApprovalReview/completed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "action",
+        "completedAtMs",
+        "decisionSource",
+        "review",
+        "reviewId",
+        "startedAtMs",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "autoApprovalReview/strictReviewRequired",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "startedAtMs",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/completed",
+      "mobileExplicitHandler": true,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "completedAtMs",
+        "item",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/agentMessage/delta",
+      "mobileExplicitHandler": true,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "delta",
+        "itemId",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/plan/delta",
+      "mobileExplicitHandler": true,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "delta",
+        "itemId",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "command/exec/outputDelta",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "capReached",
+        "deltaBase64",
+        "processId",
+        "stream"
+      ]
+    },
+    {
+      "method": "process/outputDelta",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "capReached",
+        "deltaBase64",
+        "processHandle",
+        "stream"
+      ]
+    },
+    {
+      "method": "process/exited",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "exitCode",
+        "processHandle",
+        "stderr",
+        "stderrCapReached",
+        "stdout",
+        "stdoutCapReached"
+      ]
+    },
+    {
+      "method": "item/commandExecution/outputDelta",
+      "mobileExplicitHandler": true,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "delta",
+        "itemId",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/commandExecution/terminalInteraction",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "itemId",
+        "processId",
+        "stdin",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/fileChange/outputDelta",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "delta",
+        "itemId",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/fileChange/patchUpdated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "changes",
+        "itemId",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "serverRequest/resolved",
+      "mobileExplicitHandler": true,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "requestId",
+        "threadId"
+      ]
+    },
+    {
+      "method": "item/mcpToolCall/progress",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "itemId",
+        "message",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "mcpServer/oauthLogin/completed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "name",
+        "success"
+      ]
+    },
+    {
+      "method": "mcpServer/startupStatus/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "name",
+        "status"
+      ]
+    },
+    {
+      "method": "mcpServer/event/stream/notification",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "notification",
+        "subscriptionId"
+      ]
+    },
+    {
+      "method": "account/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": []
+    },
+    {
+      "method": "account/gatewayOAuth/changed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "providerId",
+        "status"
+      ]
+    },
+    {
+      "method": "account/rateLimits/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "rateLimits"
+      ]
+    },
+    {
+      "method": "app/list/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "data"
+      ]
+    },
+    {
+      "method": "remoteControl/status/changed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "installationId",
+        "serverName",
+        "status"
+      ]
+    },
+    {
+      "method": "externalAgentConfig/import/progress",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "importId",
+        "itemTypeResults"
+      ]
+    },
+    {
+      "method": "externalAgentConfig/import/completed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "importId",
+        "itemTypeResults"
+      ]
+    },
+    {
+      "method": "fs/changed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "changedPaths",
+        "watchId"
+      ]
+    },
+    {
+      "method": "item/reasoning/summaryTextDelta",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "delta",
+        "itemId",
+        "summaryIndex",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/reasoning/summaryPartAdded",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "itemId",
+        "summaryIndex",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "item/reasoning/textDelta",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "contentIndex",
+        "delta",
+        "itemId",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "thread/compacted",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "model/rerouted",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "fromModel",
+        "reason",
+        "threadId",
+        "toModel",
+        "turnId"
+      ]
+    },
+    {
+      "method": "model/verification",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId",
+        "turnId",
+        "verifications"
+      ]
+    },
+    {
+      "method": "modelProvider/authRecoveryStarted",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "message",
+        "provider",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "modelProvider/authRecoveryCompleted",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "message",
+        "provider",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "turn/moderationMetadata",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "metadata",
+        "threadId",
+        "turnId"
+      ]
+    },
+    {
+      "method": "model/safetyBuffering/updated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "model",
+        "reasons",
+        "showBufferingUi",
+        "threadId",
+        "turnId",
+        "useCases"
+      ]
+    },
+    {
+      "method": "warning",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "message"
+      ]
+    },
+    {
+      "method": "guardianWarning",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": true,
+      "required": [
+        "message",
+        "threadId"
+      ]
+    },
+    {
+      "method": "deprecationNotice",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "summary"
+      ]
+    },
+    {
+      "method": "configWarning",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "summary"
+      ]
+    },
+    {
+      "method": "fuzzyFileSearch/sessionUpdated",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "files",
+        "query",
+        "sessionId"
+      ]
+    },
+    {
+      "method": "fuzzyFileSearch/sessionCompleted",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "sessionId"
+      ]
+    },
+    {
+      "method": "thread/realtime/started",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId",
+        "version"
+      ]
+    },
+    {
+      "method": "thread/realtime/itemAdded",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "item",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/realtime/item/started",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "item",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/realtime/item/transcript/delta",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "delta",
+        "itemId",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/realtime/item/completed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "item",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/realtime/transcript/delta",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "delta",
+        "role",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/realtime/transcript/done",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "role",
+        "text",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/realtime/outputAudio/delta",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "audio",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/realtime/sdp",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "sdp",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/realtime/error",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "message",
+        "threadId"
+      ]
+    },
+    {
+      "method": "thread/realtime/closed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": true,
+      "schemaHasThreadScope": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    {
+      "method": "windows/worldWritableWarning",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "extraCount",
+        "failedScan",
+        "samplePaths"
+      ]
+    },
+    {
+      "method": "windowsSandbox/setupCompleted",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "mode",
+        "success"
+      ]
+    },
+    {
+      "method": "account/login/completed",
+      "mobileExplicitHandler": false,
+      "gatewayPrefixAllowed": false,
+      "schemaHasThreadScope": false,
+      "required": [
+        "success"
+      ]
+    }
+  ],
+  "serverRequests": [
+    {
+      "method": "item/commandExecution/requestApproval",
+      "gatewayInteractionAllowed": true
+    },
+    {
+      "method": "item/fileChange/requestApproval",
+      "gatewayInteractionAllowed": true
+    },
+    {
+      "method": "item/tool/requestUserInput",
+      "gatewayInteractionAllowed": true
+    },
+    {
+      "method": "mcpServer/elicitation/request",
+      "gatewayInteractionAllowed": true
+    },
+    {
+      "method": "item/permissions/requestApproval",
+      "gatewayInteractionAllowed": true
+    },
+    {
+      "method": "item/tool/call",
+      "gatewayInteractionAllowed": false
+    },
+    {
+      "method": "account/chatgptAuthTokens/refresh",
+      "gatewayInteractionAllowed": false
+    },
+    {
+      "method": "attestation/generate",
+      "gatewayInteractionAllowed": false
+    },
+    {
+      "method": "currentTime/read",
+      "gatewayInteractionAllowed": false
+    },
+    {
+      "method": "applyPatchApproval",
+      "gatewayInteractionAllowed": false
+    },
+    {
+      "method": "execCommandApproval",
+      "gatewayInteractionAllowed": false
+    }
+  ]
+}

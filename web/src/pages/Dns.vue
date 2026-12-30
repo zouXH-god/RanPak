@@ -19,6 +19,7 @@
       <el-button :icon="CopyDocument" circle @click="copyAccount" />
       <el-button :icon="Edit" circle @click="editAccount" />
       <el-button :icon="Plus" circle type="primary" @click="openAccountDialog" />
+      <el-button plain @click="openMcp()">MCP 服务</el-button>
     </div>
     <div class="flex">
       <h2 class="text-2xl font-semibold text-brand-ink mb-4 mr-8">解析记录</h2>
@@ -32,6 +33,7 @@
         <!-- 解析列表头部 -->
         <div class="ml-3 mt-2 mb-2 flex" style="border-left: 5px solid #fbbda8;padding-left: 5px;border-radius: 5px;">
           <div>{{ domain.domain }}</div>
+          <el-button class="ml-3" size="small" plain @click="openMcp(domain)">创建域名 MCP</el-button>
           <div class="flex ml-8">
             <div class="flex" v-if="domain.target">
               <el-input size="small" v-model="domain.key" placeholder="关键词筛选" @change="_getDnsRecords(domain)"></el-input>
@@ -98,24 +100,31 @@
         </div>
       </div>
 
+      <McpServiceManager v-model="mcpVisible" kind="dns" :accounts="accountList" :initial-account="account" :initial-domain="mcpInitialDomain" />
       <el-dialog v-model="showAccountDialog" :title="isEditing ? '编辑 DNS 账号' : '添加 DNS 账号'" width="520px" :close-on-click-modal="false">
         <el-form ref="accountFormRef" :model="accountForm" :rules="accountRules" label-width="132px" label-position="left">
           <el-form-item label="账号名称" prop="name">
             <el-input v-model="accountForm.name" :disabled="isEditing" placeholder="例如：my-aliyun" />
           </el-form-item>
           <el-form-item label="服务商" prop="type">
-            <el-select v-model="accountForm.type" class="w-full" placeholder="请选择服务商">
+            <el-select v-model="accountForm.type" class="w-full" placeholder="请选择服务商" @change="onProviderChange">
               <el-option label="阿里云 AliDNS" value="ali" />
               <el-option label="腾讯云 DNSPod" value="tencent" />
               <el-option label="Cloudflare" value="cloudflare" />
               <el-option label="GoDaddy" value="godaddy" />
             </el-select>
           </el-form-item>
-          <el-form-item label="AccessKey ID" :prop="isEditing ? undefined : 'access_key_id'">
-            <el-input v-model="accountForm.access_key_id" :placeholder="isEditing ? '留空则不修改' : '请输入 AccessKey ID'" />
+          <el-form-item v-if="isCloudflareForm" label="认证模式" prop="auth_mode">
+            <el-radio-group v-model="accountForm.auth_mode">
+              <el-radio-button value="api_token">API Token</el-radio-button>
+              <el-radio-button value="global_api_key">Global API Key</el-radio-button>
+            </el-radio-group>
           </el-form-item>
-          <el-form-item label="AccessKey Secret" :prop="isEditing ? undefined : 'access_key_secret'">
-            <el-input v-model="accountForm.access_key_secret" type="password" show-password :placeholder="isEditing ? '留空则不修改' : '请输入 AccessKey Secret'" />
+          <el-form-item v-if="!isCloudflareTokenMode" :label="isCloudflareForm ? '账号邮箱' : 'AccessKey ID'" :prop="isEditing ? undefined : 'access_key_id'">
+            <el-input v-model="accountForm.access_key_id" :placeholder="isEditing ? '留空则不修改' : (isCloudflareForm ? '请输入 Cloudflare 账号邮箱' : '请输入 AccessKey ID')" />
+          </el-form-item>
+          <el-form-item :label="isCloudflareTokenMode ? 'API Token' : (isCloudflareForm ? 'Global API Key' : 'AccessKey Secret')" :prop="isEditing ? undefined : 'access_key_secret'">
+            <el-input v-model="accountForm.access_key_secret" type="password" show-password :placeholder="isEditing ? '留空则不修改' : (isCloudflareTokenMode ? '请输入 Cloudflare API Token' : (isCloudflareForm ? '请输入 Global API Key' : '请输入 AccessKey Secret'))" />
           </el-form-item>
         </el-form>
         <template #footer>
@@ -157,9 +166,13 @@ import {
   toggleDomainRecordStatus
 } from "../utils/api/dns.ts";
 import {ElMessage} from "element-plus";
+import McpServiceManager from '../components/McpServiceManager.vue'
 import DnsContentBox from "../components/dnsContentBox.vue";
 
 const account = ref('')
+const mcpVisible = ref(false)
+const mcpInitialDomain = ref(null)
+function openMcp(domain) { mcpInitialDomain.value = domain || null; mcpVisible.value = true }
 const accountType = ref('')
 const accountFormRef = ref()
 const showAccountDialog = ref(false)
@@ -168,15 +181,23 @@ const isEditing = ref(false)
 const accountForm = ref({
   name: '',
   type: '',
+  auth_mode: 'api_token',
   access_key_id: '',
   access_key_secret: '',
 })
-const accountRules = {
+const isCloudflareForm = computed(() => accountForm.value.type.toLowerCase() === 'cloudflare')
+const isCloudflareTokenMode = computed(() => isCloudflareForm.value && accountForm.value.auth_mode === 'api_token')
+const accountRules = computed(() => ({
   name: [{ required: true, message: '请输入账号名称', trigger: 'blur' }],
   type: [{ required: true, message: '请选择服务商', trigger: 'change' }],
-  access_key_id: [{ required: true, message: '请输入 AccessKey ID', trigger: 'blur' }],
-  access_key_secret: [{ required: true, message: '请输入 AccessKey Secret', trigger: 'blur' }],
-}
+  auth_mode: isCloudflareForm.value
+      ? [{ required: true, message: '请选择认证模式', trigger: 'change' }]
+      : [],
+  access_key_id: isCloudflareTokenMode.value
+      ? []
+      : [{ required: true, message: isCloudflareForm.value ? '请输入 Cloudflare 账号邮箱' : '请输入 AccessKey ID', trigger: 'blur' }],
+  access_key_secret: [{ required: true, message: isCloudflareTokenMode.value ? '请输入 Cloudflare API Token' : (isCloudflareForm.value ? '请输入 Global API Key' : '请输入 AccessKey Secret'), trigger: 'blur' }],
+}))
 const showRecordBox = ref(false)
 const selectRecord = ref({
   domainId: '',
@@ -261,7 +282,8 @@ const loadAccountList = async () => {
   accountList.value = res.data.map(item=>({
     value: item.name,
     label: item.name,
-    type: item.type
+    type: item.type,
+    auth_mode: item.auth_mode || 'api_token'
   }))
 }
 
@@ -286,6 +308,7 @@ const openAccountDialog = () => {
   accountForm.value = {
     name: '',
     type: '',
+    auth_mode: 'api_token',
     access_key_id: '',
     access_key_secret: '',
   }
@@ -303,10 +326,15 @@ const editAccount = () => {
   accountForm.value = {
     name: selected.value,
     type: selected.type,
+    auth_mode: selected.auth_mode || 'api_token',
     access_key_id: '',
     access_key_secret: '',
   }
   showAccountDialog.value = true
+}
+
+const onProviderChange = (type) => {
+  if (String(type).toLowerCase() === 'cloudflare') accountForm.value.auth_mode = 'api_token'
 }
 
 const saveDnsAccount = () => {

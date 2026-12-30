@@ -8,6 +8,58 @@
 .nginx-manager .log-view.log-view-tall { max-height: 500px; }
 .nginx-manager .log-view pre { margin: 0; white-space: pre-wrap; word-break: break-all; }
 .nginx-manager .nginx-editor textarea { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; line-height: 1.6; }
+.nginx-manager .site-parse-summary { color: #64748b; font-size: 12px; }
+.nginx-site-editor-dialog { max-width: 1800px; }
+.nginx-site-editor-dialog .el-dialog__body { padding: 12px 18px; }
+.nginx-site-editor-dialog .site-editor-split { display: grid; grid-template-columns: minmax(460px, 1fr) minmax(460px, 1fr); gap: 14px; height: calc(91vh - 132px); min-height: 560px; }
+.nginx-site-editor-dialog .site-editor-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid #dfe4ea; border-radius: 10px; background: #fff; overflow: hidden; }
+.nginx-site-editor-dialog .site-editor-pane-head { min-height: 46px; padding: 9px 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #e5e7eb; background: #f8fafc; flex-shrink: 0; }
+.nginx-site-editor-dialog .site-editor-pane-head > div { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.nginx-site-editor-dialog .site-editor-pane-head strong { color: #334155; font-size: 14px; white-space: nowrap; }
+.nginx-site-editor-dialog .site-parse-summary { color: #64748b; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nginx-site-editor-dialog .site-form-pane { overflow-y: auto; padding-bottom: 12px; }
+.nginx-site-editor-dialog .site-form-pane > .el-alert { margin: 12px 12px 0; width: auto; flex-shrink: 0; }
+.nginx-site-editor-dialog .site-form-pane.is-unavailable .new-site-form { opacity: .48; pointer-events: none; user-select: none; }
+.nginx-site-editor-dialog .new-site-form { margin: 12px; background: #f9fafb; border-radius: 8px; padding: 16px 16px 4px; border: 1px solid #eee; }
+.nginx-site-editor-dialog .site-source-pane { padding-bottom: 12px; }
+.nginx-site-editor-dialog .site-source-pane > .el-alert { margin: 10px 12px 0; width: auto; flex-shrink: 0; }
+.nginx-site-editor-dialog .site-source-editor { flex: 1; min-height: 0; margin: 12px; width: auto; }
+.nginx-site-editor-dialog .site-source-editor .el-textarea__inner { height: 100% !important; min-height: 100% !important; resize: none; border-radius: 7px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; line-height: 1.6; }
+.nginx-site-editor-dialog .loc-blocks-header { display: flex; align-items: center; justify-content: space-between; margin: 6px 0; }
+.nginx-site-editor-dialog .loc-block-card { border: 1px solid #e5e7eb; border-radius: 6px; margin-bottom: 8px; overflow: hidden; background: #fff; }
+.nginx-site-editor-dialog .loc-block-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; user-select: none; background: #fafbfc; border-bottom: 1px solid #f0f0f0; }
+.nginx-site-editor-dialog .loc-block-body { padding: 12px 12px 4px; }
+.nginx-site-editor-dialog .loc-block-grid, .nginx-site-editor-dialog .advanced-opts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.nginx-site-editor-dialog .loc-block-grid .grid-full, .nginx-site-editor-dialog .advanced-opts-grid .grid-full, .nginx-site-editor-dialog .advanced-opts-grid .el-form-item:last-child { grid-column: 1 / -1; }
+.nginx-site-editor-dialog .hierarchy-file-row { display: grid; grid-template-columns: minmax(260px, 1fr) auto; align-items: center; gap: 12px; margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid #e5e7eb; }
+.nginx-site-editor-dialog .server-blocks-header, .nginx-site-editor-dialog .child-blocks-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.nginx-site-editor-dialog .server-blocks-header { margin-bottom: 10px; }
+.nginx-site-editor-dialog .server-blocks-header > div { display: flex; flex-direction: column; gap: 2px; }
+.nginx-site-editor-dialog .server-block-card { margin-bottom: 12px; border: 1px solid #bfdbfe; border-radius: 8px; background: #fff; overflow: hidden; box-shadow: 0 1px 2px rgba(15, 23, 42, .04); }
+.nginx-site-editor-dialog .server-block-head { display: flex; align-items: center; gap: 7px; min-height: 42px; padding: 8px 10px; cursor: pointer; background: #eff6ff; border-bottom: 1px solid #dbeafe; }
+.nginx-site-editor-dialog .loc-block-arrow { flex-shrink: 0; color: #64748b; font-size: 12px; transform: rotate(-90deg); transition: transform .2s; }
+.nginx-site-editor-dialog .loc-block-arrow.is-collapsed { transform: rotate(-180deg); }
+.nginx-site-editor-dialog .loc-block-path { color: #475569; font-size: 12px; background: #f1f5f9; padding: 1px 6px; border-radius: 3px; }
+.nginx-site-editor-dialog .server-block-name { max-width: 180px; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nginx-site-editor-dialog .server-block-body { padding: 12px; }
+.nginx-site-editor-dialog .child-blocks-header { margin: 4px 0 9px; padding: 9px 10px; border-left: 3px solid #22c55e; border-radius: 4px; background: #f0fdf4; }
+.nginx-site-editor-dialog .child-blocks-header > div { display: flex; align-items: center; gap: 8px; color: #166534; }
+.nginx-site-editor-dialog .child-count { color: #64748b; font-size: 12px; font-weight: normal; }
+.nginx-site-editor-dialog .hierarchy-child-card { margin-left: 18px; position: relative; }
+.nginx-site-editor-dialog .hierarchy-child-card::before { content: ''; position: absolute; left: -13px; top: -9px; width: 10px; height: 30px; border-left: 2px solid #bbf7d0; border-bottom: 2px solid #bbf7d0; border-radius: 0 0 0 5px; }
+.nginx-site-editor-dialog .empty-child-blocks, .nginx-site-editor-dialog .empty-server-blocks { padding: 18px; color: #94a3b8; font-size: 12px; text-align: center; border: 1px dashed #cbd5e1; border-radius: 6px; background: #f8fafc; }
+.nginx-site-editor-dialog .empty-server-blocks { margin-bottom: 10px; }
+.nginx-site-editor-dialog .main-config-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; padding: 10px 12px; border-left: 4px solid #8b5cf6; border-radius: 6px; background: #f5f3ff; }
+.nginx-site-editor-dialog .main-config-header > div { display: flex; flex-direction: column; gap: 2px; }
+.nginx-site-editor-dialog .global-directives-card { margin-bottom: 12px; padding: 12px; border: 1px solid #ddd6fe; border-radius: 8px; background: #faf5ff; }
+.nginx-site-editor-dialog .main-field-title { margin-bottom: 8px; color: #6d28d9; font-size: 13px; font-weight: 600; }
+.nginx-site-editor-dialog .main-section-card { border-color: #ddd6fe; }
+.nginx-site-editor-dialog .main-section-card > .server-block-head { background: #f5f3ff; border-bottom-color: #ede9fe; }
+.nginx-site-editor-dialog .main-child-card::before { border-color: #c4b5fd; }
+@media (max-width: 1100px) {
+  .nginx-site-editor-dialog .site-editor-split { grid-template-columns: 1fr; height: auto; max-height: calc(91vh - 132px); overflow-y: auto; }
+  .nginx-site-editor-dialog .site-editor-pane { min-height: 520px; }
+}
 .nginx-manager .cert-detail-grid { display: flex; flex-direction: column; gap: 0; }
 .nginx-manager .cert-row { display: flex; gap: 12px; padding: 8px 4px; border-bottom: 1px solid #f0f0f0; align-items: flex-start; }
 .nginx-manager .cert-row:last-child { border-bottom: none; }
@@ -49,4 +101,7 @@
 .nginx-manager .server-opts-collapse .el-collapse-item__header { height: 32px; font-size: 12px; background: transparent; border: none; }
 .nginx-manager .server-opts-collapse .el-collapse-item__wrap { border: none; }
 .nginx-manager .server-opts-collapse .el-collapse-item__content { padding-bottom: 0; }
+.server-cert-option { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.server-cert-option-name { flex-shrink: 0; color: #303133; }
+.server-cert-option-path { flex: 1; min-width: 0; overflow: hidden; color: #909399; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .nginx-manager .nginx-not-installed { padding: 20px 0; }

@@ -11,6 +11,21 @@ const DEFAULT_KEEPALIVE_INTERVAL = 15000;
 const IMPORT_COLLECTION_KEYS = ["data", "items", "profiles", "servers", "list", "records"];
 const IP_V4_REGEX = /^(\d{1,3}\.){3}\d{1,3}$/;
 const IP_V6_REGEX = /^[\da-fA-F:]+$/;
+const MEDIA_RESOLUTIONS = new Set(["source", "1080", "720", "480", "360", "custom"]);
+const MEDIA_BITRATE_MODES = new Set(["source", "auto", "custom"]);
+const MEDIA_HLS_PLAYERS = new Set(["internal", "auto", "potplayer", "vlc", "mpv", "mpc-be", "mpc-hc"]);
+
+function normalizeMediaPreferences(value = {}) {
+    const resolution = MEDIA_RESOLUTIONS.has(String(value.resolution)) ? String(value.resolution) : "source";
+    const bitrateMode = MEDIA_BITRATE_MODES.has(String(value.bitrateMode)) ? String(value.bitrateMode) : "source";
+    return {
+        resolution,
+        customHeight: Math.max(144, Math.min(4320, Math.round(Number(value.customHeight) || 480))),
+        bitrateMode,
+        customBitrateKbps: Math.max(128, Math.min(50000, Math.round(Number(value.customBitrateKbps) || 1000))),
+        hlsPlayer: MEDIA_HLS_PLAYERS.has(String(value.hlsPlayer)) ? String(value.hlsPlayer) : "internal",
+    };
+}
 
 function normalizePort(value, label) {
     const port = Number(value);
@@ -242,6 +257,7 @@ class SshRuntime {
         if (!host) throw new Error("跳板机 Host 不能为空");
         if (!username) throw new Error("跳板机用户名不能为空");
         const normalized = {
+            id: cleanText(currentHop?.id) || createProfileId(),
             host,
             port: normalizePort(hop.port || currentHop?.port || 22, "跳板机端口"),
             username,
@@ -271,9 +287,24 @@ class SshRuntime {
 
         const rawJumpHosts = Array.isArray(profile.jumpHosts) ? profile.jumpHosts : [];
         const currentJumpHosts = Array.isArray(current?.jumpHosts) ? current.jumpHosts : [];
-        const jumpHosts = rawJumpHosts
-            .filter((h) => cleanText(h?.host))
-            .map((h, i) => this.normalizeJumpHost(h, currentJumpHosts[i] || null));
+        const jumpHosts = rawJumpHosts.map((h) => {
+            if (h?.sourceMode === 'existing' || (h?.sourceMode !== 'manual' && cleanText(h?.sourceProfileId))) {
+                const sourceId = cleanText(h.sourceProfileId);
+                if (!sourceId) throw new Error("请选择跳板机的已有服务器");
+                if (sourceId === id) throw new Error("不能选择当前连接作为跳板机");
+                this.getStoredProfile(sourceId);
+                return {
+                    id: currentJumpHosts.find(item => item.id === h.id)?.id || createProfileId(),
+                    sourceProfileId: sourceId,
+                };
+            }
+            const previous = cleanText(h?.id)
+                ? currentJumpHosts.find(item => item.id === h.id)
+                : currentJumpHosts.find(item => !item.id && item.host === cleanText(h?.host)
+                    && item.username === cleanText(h?.username) && item.port === (h?.port || 22));
+            return this.normalizeJumpHost(h, previous?.sourceProfileId ? null : previous || null);
+        });
+        this.validateJumpHostReferences({ id, jumpHosts });
 
         const normalized = {
             id,
@@ -286,6 +317,7 @@ class SshRuntime {
             privateKeyPath: cleanText(profile.privateKeyPath),
             privateKeyName: cleanText(profile.privateKeyName ?? current?.privateKeyName),
             keepaliveInterval: Math.max(0, Number(profile.keepaliveInterval ?? current?.keepaliveInterval ?? DEFAULT_KEEPALIVE_INTERVAL)),
+            mediaPreferences: normalizeMediaPreferences(profile.mediaPreferences ?? current?.mediaPreferences),
             jumpHosts,
             createdAt: current?.createdAt || nowIso(),
             updatedAt: nowIso(),
@@ -302,8 +334,49 @@ class SshRuntime {
         return normalized;
     }
 
+    validateJumpHostReferences(profile) {
+        if (!(profile.jumpHosts || []).some(hop => hop.sourceProfileId)) return;
+        const profiles = new Map((this.readStore().profiles || []).map(item => [item.id, item]));
+        profiles.set(profile.id, profile);
+        const visiting = new Set();
+        const visited = new Set();
+        const visit = (entry) => {
+            if (visiting.has(entry.id)) throw new Error("跳板机服务器配置存在循环引用");
+            if (visited.has(entry.id)) return;
+            visiting.add(entry.id);
+            for (const hop of entry.jumpHosts || []) {
+                if (!hop.sourceProfileId) continue;
+                const source = profiles.get(hop.sourceProfileId);
+                if (!source) throw new Error(`关联的跳板机服务器不存在，请重新选择：${hop.sourceProfileId}`);
+                visit(source);
+            }
+            visiting.delete(entry.id);
+            visited.add(entry.id);
+        };
+        visit(profile);
+    }
+
+    resolveJumpHosts(profile) {
+        this.validateJumpHostReferences(profile);
+        return (profile.jumpHosts || []).map(hop => hop.sourceProfileId
+            ? this.getStoredProfile(hop.sourceProfileId)
+            : hop);
+    }
+
     publicJumpHost(hop = {}) {
+        if (hop.sourceProfileId) {
+            const source = (this.readStore().profiles || []).find(item => item.id === hop.sourceProfileId);
+            return {
+                id: hop.id || "",
+                sourceProfileId: hop.sourceProfileId,
+                sourceMissing: !source,
+                host: source?.host || "",
+                port: source?.port || 22,
+                username: source?.username || "",
+            };
+        }
         return {
+            id: hop.id || "",
             host: hop.host || "",
             port: hop.port || 22,
             username: hop.username || "",
@@ -329,6 +402,7 @@ class SshRuntime {
             privateKeyPath: profile.privateKeyPath || "",
             privateKeyName: profile.privateKeyName || "",
             keepaliveInterval: profile.keepaliveInterval,
+            mediaPreferences: normalizeMediaPreferences(profile.mediaPreferences),
             jumpHosts: (profile.jumpHosts || []).map((h) => this.publicJumpHost(h)),
             hasPassword: Boolean(profile.secrets?.password),
             hasPassphrase: Boolean(profile.secrets?.passphrase),
@@ -542,6 +616,17 @@ class SshRuntime {
         else profiles.push(normalized);
         this.writeStore({ ...store, profiles });
         return this.publicProfile(normalized);
+    }
+
+    saveMediaPreferences(profileId, preferences = {}) {
+        const store = this.readStore();
+        const profiles = Array.isArray(store.profiles) ? store.profiles : [];
+        const profile = profiles.find((item) => item.id === cleanText(profileId));
+        if (!profile) throw new Error("SSH 连接配置不存在");
+        profile.mediaPreferences = normalizeMediaPreferences(preferences);
+        profile.updatedAt = nowIso();
+        this.writeStore({ ...store, profiles });
+        return profile.mediaPreferences;
     }
 
     uniqueProfileName(name, profileId, profiles) {
@@ -892,7 +977,7 @@ class SshRuntime {
         if (existing?.client) existing.client.end();
         if (existing?.hopClients) existing.hopClients.forEach((c) => c.end());
 
-        const jumpHosts = Array.isArray(profile.jumpHosts) ? profile.jumpHosts : [];
+        const jumpHosts = this.resolveJumpHosts(profile);
         const hopClients = [];
 
         const session = {
@@ -946,6 +1031,8 @@ class SshRuntime {
                 port: profile.port,
                 username: profile.username,
                 keepaliveInterval: profile.keepaliveInterval,
+                // Pin this connection's public host key for server-to-server SSH.
+                hostVerifier: (key) => { session.hostKey = Buffer.from(key); return true; },
                 ...this.getProfileAuth(profile),
             };
 
@@ -1021,12 +1108,14 @@ class SshRuntime {
         if (session.hopClients) {
             session.hopClients.forEach((c) => { try { c.end(); } catch {} });
         }
-        Array.from(this.tunnels.values())
+        const tunnelIds = Array.from(this.tunnels.values())
             .filter((tunnel) => tunnel.profileId === id)
-            .forEach((tunnel) => {
+            .map((tunnel) => {
                 tunnel.status = "stopped";
                 tunnel.error = tunnel.error || "SSH 连接已断开";
+                return tunnel.id;
             });
+        Promise.allSettled(tunnelIds.map((tunnelId) => this.stopTunnel(tunnelId))).catch(() => {});
         Promise.resolve(this.onSessionClosed(id)).catch(() => {});
     }
 
@@ -1442,6 +1531,16 @@ class SshRuntime {
         });
     }
 
+    async openExecStream(profileId, command) {
+        const session = this.getSession(profileId);
+        return await new Promise((resolve, reject) => {
+            session.client.exec(String(command || ""), (error, stream) => {
+                if (error) reject(error);
+                else resolve(stream);
+            });
+        });
+    }
+
     async downloadDir(payload = {}) {
         const remotePath = cleanText(payload.remotePath);
         const localDir = cleanText(payload.localDir);
@@ -1523,12 +1622,37 @@ class SshRuntime {
         if (!remotePath) throw new Error("远程路径不能为空");
         const sftp = await this.getSftp(payload.profileId);
         const buffer = Buffer.from(content, "utf-8");
-        const stream = sftp.createWriteStream(remotePath);
+        const attrs = await new Promise((resolve, reject) => {
+            sftp.stat(remotePath, (error, stat) => {
+                if (error?.code === 2) resolve(null); // SFTP: no such file (new file).
+                else if (error) reject(error);
+                else resolve(stat);
+            });
+        });
+        if (attrs?.isDirectory()) throw new Error("不能编辑目录");
+        if (attrs && !Number.isInteger(attrs.mode)) throw new Error("无法读取文件原权限，已取消保存");
+        const mode = attrs ? attrs.mode & 0o7777 : undefined;
+        // ssh2 WriteStream applies its mode with fchmod, even to existing files.
+        const stream = sftp.createWriteStream(remotePath, mode === undefined ? {} : { mode });
         await new Promise((resolve, reject) => {
             stream.on("close", resolve);
             stream.on("error", reject);
-            stream.end(buffer);
+            stream.write(buffer, (error) => {
+                if (error) reject(error);
+                else stream.end();
+            });
         });
+        if (mode !== undefined) {
+            const savedAttrs = await new Promise((resolve, reject) => {
+                sftp.stat(remotePath, (error, stat) => error ? reject(error) : resolve(stat));
+            });
+            // Writing can clear setuid/setgid bits on the remote filesystem.
+            if ((savedAttrs.mode & 0o7777) !== mode) {
+                await new Promise((resolve, reject) => {
+                    sftp.chmod(remotePath, mode, (error) => error ? reject(error) : resolve());
+                });
+            }
+        }
         return { remotePath, size: buffer.length };
     }
 
@@ -1684,14 +1808,46 @@ class SshRuntime {
         const server = net.createServer((socket) => {
             tunnel.sockets.add(socket);
             socket.once("close", () => tunnel.sockets.delete(socket));
-            session.client.forwardOut(localHost, localPort, remoteHost, remotePort, (error, stream) => {
-                if (error) {
-                    tunnel.error = error.message || "本地转发失败";
-                    socket.destroy();
-                    return;
-                }
-                socket.pipe(stream).pipe(socket);
+            socket.once("error", (error) => {
+                tunnel.error = error.message || "本地转发连接失败";
             });
+            if (
+                this.sessions.get(profile.id) !== session ||
+                session.status !== "connected" ||
+                this.tunnels.get(id) !== tunnel ||
+                tunnel.status !== "running"
+            ) {
+                socket.destroy();
+                return;
+            }
+            try {
+                session.client.forwardOut(localHost, localPort, remoteHost, remotePort, (error, stream) => {
+                    if (error) {
+                        tunnel.error = error.message || "本地转发失败";
+                        socket.destroy();
+                        return;
+                    }
+                    if (
+                        this.sessions.get(profile.id) !== session ||
+                        session.status !== "connected" ||
+                        this.tunnels.get(id) !== tunnel ||
+                        tunnel.status !== "running"
+                    ) {
+                        stream.destroy();
+                        socket.destroy();
+                        return;
+                    }
+                    stream.once("error", (streamError) => {
+                        tunnel.error = streamError.message || "SSH 转发通道异常";
+                        socket.destroy();
+                    });
+                    socket.pipe(stream).pipe(socket);
+                });
+            } catch (error) {
+                tunnel.error = error?.message || "本地转发失败";
+                if (tunnel.error === "Not connected") tunnel.error = "SSH 连接已断开";
+                socket.destroy();
+            }
         });
         tunnel.server = server;
         this.tunnels.set(id, tunnel);
@@ -1714,21 +1870,33 @@ class SshRuntime {
             const tunnel = Array.from(this.tunnels.values()).find((item) =>
                 item.type === "remote" &&
                 item.profileId === session.profileId &&
-                item.status === "running" &&
+                ["starting", "running"].includes(item.status) &&
                 item.bindPort === details.destPort
             );
             if (!tunnel) {
                 reject();
                 return;
             }
-            const stream = accept();
-            const socket = net.connect(tunnel.localPort, tunnel.localHost, () => {
-                stream.pipe(socket).pipe(stream);
-            });
+            let stream;
+            try {
+                stream = accept();
+            } catch (error) {
+                tunnel.error = error?.message || "接受远程转发连接失败";
+                return;
+            }
+            const socket = net.connect({ host: tunnel.localHost, port: tunnel.localPort });
+            tunnel.connections.add(socket);
+            socket.once("connect", () => stream.pipe(socket).pipe(stream));
+            socket.once("close", () => tunnel.connections.delete(socket));
             socket.once("error", (error) => {
                 tunnel.error = error.message || "远程转发连接本地目标失败";
-                stream.end();
+                if (!stream.destroyed) stream.destroy();
             });
+            stream.once("error", (error) => {
+                tunnel.error = error.message || "SSH 远程转发通道异常";
+                socket.destroy();
+            });
+            stream.once("close", () => socket.destroy());
         };
         session.client.on("tcp connection", session.tcpHandler);
     }
@@ -1751,6 +1919,7 @@ class SshRuntime {
             bindPort,
             startedAt: nowIso(),
             error: "",
+            connections: new Set(),
         };
         this.tunnels.set(id, tunnel);
         this.ensureTcpHandler(session);
@@ -1772,13 +1941,20 @@ class SshRuntime {
         tunnel.status = "stopping";
         if (tunnel.type === "local" && tunnel.server) {
             tunnel.sockets?.forEach((socket) => socket.destroy());
-            await new Promise((resolve) => tunnel.server.close(() => resolve()));
+            if (tunnel.server.listening) {
+                await new Promise((resolve) => {
+                    try { tunnel.server.close(() => resolve()); }
+                    catch { resolve(); }
+                });
+            }
         }
         if (tunnel.type === "remote") {
+            tunnel.connections?.forEach((socket) => socket.destroy());
             const session = this.sessions.get(tunnel.profileId);
             if (session?.status === "connected") {
                 await new Promise((resolve) => {
-                    session.client.unforwardIn(tunnel.bindHost, tunnel.bindPort, () => resolve());
+                    try { session.client.unforwardIn(tunnel.bindHost, tunnel.bindPort, () => resolve()); }
+                    catch { resolve(); }
                 });
             }
         }
@@ -2005,6 +2181,7 @@ class SshRuntime {
                 password: this.decrypt(secrets?.password),
                 passphrase: this.decrypt(secrets?.passphrase),
                 jumpHosts: (p.jumpHosts || []).map((hop) => {
+                    if (hop.sourceProfileId) return { id: hop.id, sourceProfileId: hop.sourceProfileId };
                     const { secrets: hopSecrets, ...hopRest } = hop;
                     return {
                         ...hopRest,
@@ -2060,6 +2237,7 @@ class SshRuntime {
             const syncedProfile = {
                 ...incoming,
                 jumpHosts: (incoming.jumpHosts || []).map((hop, index) => {
+                    if (hop?.sourceProfileId) return { id: hop.id || createProfileId(), sourceProfileId: cleanText(hop.sourceProfileId) };
                     const currentHop = existing?.jumpHosts?.[index];
                     const { password: hopPassword, passphrase: hopPassphrase, ...hopData } = hop || {};
                     return {

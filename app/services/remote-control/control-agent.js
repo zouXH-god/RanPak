@@ -7,6 +7,7 @@ const WebSocket = require('ws');
 const localStore = require('../local-store');
 const cloudSync = require('../cloud-sync');
 const windowsControl = require('./windows-control');
+const quickApps = require('./quick-apps');
 
 const RELAY_FILE_CHUNK_SIZE = 128 * 1024;
 const DIRECT_FILE_CHUNK_SIZE = 5 * 1024 * 1024;
@@ -230,7 +231,8 @@ class ControlAgent extends EventEmitter {
       await this.request('/api/control/devices/register', {
         deviceId, deviceToken, name: os.hostname(), platform: 'windows', appVersion: '1.0.3',
         capabilities: {
-          media: true, volume: true, exactVolume: true, keyboard: true, screenCapture: true,
+          codex: this.codexCapabilities?.() || { enabled: false, protocolVersion: 1 },
+          media: true, volume: true, exactVolume: true, keyboard: true, screenCapture: true, quickApps: true,
           power: ['lock', 'sleep', 'shutdown', 'restart'], directConnection,
           directPort: directConnection ? this.directPort : 0,
           lanAddresses: directConnection ? localIPv4Addresses() : [],
@@ -345,7 +347,7 @@ class ControlAgent extends EventEmitter {
     try { message = JSON.parse(raw); } catch { return; }
     if (message.type === 'direct.authResult') return;
     message.sourceDeviceId = sourceDeviceId;
-    this.onMessage(JSON.stringify(message));
+    this.onMessage(JSON.stringify(message), 'legacyDirect');
   }
 
   onDirectBinary(sourceDeviceId, raw) {
@@ -369,9 +371,13 @@ class ControlAgent extends EventEmitter {
     }).catch((error) => this.failTransfer(transfer.id, error.message));
   }
 
-  async onMessage(raw) {
+  async onMessage(raw, transport = 'relay') {
     let message;
     try { message = JSON.parse(raw); } catch { return; }
+    if (message.type?.startsWith('codex.')) {
+      if (transport === 'relay' && this.connected && message.sourceDeviceId) this.emit('codexMessage', message);
+      return;
+    }
     if (message.type?.startsWith('file.')) {
       await this.handleFileMessage(message);
       return;
@@ -387,6 +393,7 @@ class ControlAgent extends EventEmitter {
       return;
     }
     if (message.type === 'presence.changed' && message.deviceId) {
+      if (!message.online) this.emit('codexPeerOffline', message.deviceId);
       const device = this.devices.get(message.deviceId);
       if (device) {
         const direct = this.outgoingDirectSockets.get(message.deviceId) || this.inboundDirectSockets.get(message.deviceId);
@@ -474,8 +481,15 @@ class ControlAgent extends EventEmitter {
         device.state = { ...(device.state || {}), system: result.system, updatedAt: Date.now() };
       }
       if (result?.screenshot && device) device.screenshot = result.screenshot;
+      if (Array.isArray(result?.apps) && device) {
+        const apps = result.offset === 0 ? result.apps : [...(device.quickApps || []).slice(0, result.offset), ...result.apps];
+        device.quickApps = apps;
+        device.quickAppsLoaded = apps.length >= result.total;
+        if (!device.quickAppsLoaded) this.command(message.sourceDeviceId, 'apps.list', { offset: apps.length });
+      }
       this.lastCommandResult = {
         id: message.id, deviceId: message.sourceDeviceId,
+        launchedApp: result?.accepted && result?.appId ? result.name : '',
         ok: Boolean(message.payload?.ok), error: message.payload?.error || '', timestamp: Date.now(),
       };
       this.emitState();
@@ -505,19 +519,22 @@ class ControlAgent extends EventEmitter {
         this.lastState = state;
         result = { state };
       }
+      else if (command === 'apps.list') result = quickApps.page(message.payload?.args?.offset ?? 0);
+      else if (command === 'apps.launch') result = await quickApps.launch(message.payload?.args?.id);
       else {
         if (['power.shutdown', 'power.restart'].includes(command) && !this.allowRemotePowerWithoutConfirmation()) {
           const { dialog } = require('electron');
           const confirmation = await dialog.showMessageBox({
             type: 'warning', buttons: ['取消', command === 'power.shutdown' ? '关机' : '重启'], defaultId: 0, cancelId: 0,
             title: '远程电源控制', message: `设备 ${message.sourceDeviceId} 请求${command === 'power.shutdown' ? '关闭' : '重启'}此电脑`,
+            detail: '系统将强制关闭正在运行的应用，未保存的内容可能丢失。',
           });
           if (confirmation.response !== 1) throw new Error('PC 端已拒绝电源操作');
         }
         result = await windowsControl.execute(command, message.payload?.args || {});
       }
       this.sendToDevice(message.sourceDeviceId, { version: 1, id: message.id, type: 'command.result', targetDeviceId: message.sourceDeviceId, payload: { ok: true, result } });
-      if (command !== 'state.get') setTimeout(() => this.refreshState(message.sourceDeviceId, true), 300);
+      if (command !== 'state.get' && command !== 'apps.list') setTimeout(() => this.refreshState(message.sourceDeviceId, true), 300);
     } catch (error) {
       this.sendToDevice(message.sourceDeviceId, { version: 1, id: message.id, type: 'command.result', targetDeviceId: message.sourceDeviceId, payload: { ok: false, error: error.message } });
     }
@@ -525,6 +542,7 @@ class ControlAgent extends EventEmitter {
 
   send(message) {
     if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    if (message.type?.startsWith('codex.') && this.socket.bufferedAmount > 2 * 1024 * 1024) return false;
     this.socket.send(JSON.stringify(message));
     return true;
   }
@@ -626,7 +644,7 @@ class ControlAgent extends EventEmitter {
         if (!settled && message.type === 'direct.authResult' && message.accepted) {
           settled = true; clearTimeout(timer); resolve(socket); return;
         }
-        if (settled) { message.sourceDeviceId = deviceId; this.onMessage(JSON.stringify(message)); }
+        if (settled) { message.sourceDeviceId = deviceId; this.onMessage(JSON.stringify(message), 'legacyDirect'); }
       });
       socket.once('error', fail);
       socket.once('close', () => { if (!settled) fail(new Error('局域网连接已关闭')); });
@@ -644,6 +662,7 @@ class ControlAgent extends EventEmitter {
         ...row, isSelf: row.deviceId === selfDeviceId,
         online: Boolean(row.online) || direct?.readyState === WebSocket.OPEN,
         state: previous?.state || null, screenshot: previous?.screenshot || null,
+        quickApps: previous?.quickApps || [], quickAppsLoaded: previous?.quickAppsLoaded || false,
       });
     }
     this.devices = next;
@@ -659,6 +678,7 @@ class ControlAgent extends EventEmitter {
       lastError: this.lastError,
       lastCommandResult: this.lastCommandResult,
       allowRemotePowerWithoutConfirmation: this.allowRemotePowerWithoutConfirmation(),
+      quickApps: quickApps.publicApps(),
       transferHistory: this.transferHistory(),
       fileTransfers: [...this.fileTransfers.values()].map(({
         filePath, writeStream, binaryReceiveQueue, binaryInFlight, binaryAckResolve, ackResolve, nextSequence, ...transfer
@@ -1052,8 +1072,20 @@ class ControlAgent extends EventEmitter {
     this.heartbeatTimer = null; this.stateTimer = null; this.retryTimer = null;
   }
 
+  async refreshCodexCapabilities() {
+    if (!this.connected) return;
+    const { deviceId, deviceToken } = this.credentials();
+    await this.request('/api/control/devices/register', {
+      deviceId, deviceToken, name: os.hostname(), platform: 'windows', appVersion: '1.0.3',
+      capabilities: { media: true, volume: true, exactVolume: true, keyboard: true, screenCapture: true, quickApps: true,
+        power: ['lock', 'sleep', 'shutdown', 'restart'], directConnection: this.directPort > 0,
+        directPort: this.directPort, lanAddresses: localIPv4Addresses(), codex: this.codexCapabilities?.() },
+    });
+  }
+
   start() { this.stopped = false; this.connect(); }
   stop() {
+    this.emit('status', { connected: false });
     this.stopped = true; this.clearTimers(); this.sessions.clear(); this.outgoingSessions.clear();
     this.pendingCommands.clear();
     this.inboundAuthorizations.clear();

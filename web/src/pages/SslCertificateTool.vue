@@ -1,103 +1,35 @@
 <template>
-  <div class="h-full min-h-0 overflow-auto bg-[#f8fafc] px-4 pb-4">
-    <div class="mx-auto flex max-w-[1300px] flex-col gap-4">
-      <header class="rounded-2xl border border-gray-100 bg-white px-6 py-5 shadow-soft">
-        <div class="flex flex-wrap items-center gap-3">
-          <div class="min-w-0 flex-1">
-            <h1 class="text-xl font-semibold text-gray-900">SSL 证书查询</h1>
-            <p class="mt-1 text-sm text-gray-500">查询站点 TLS 证书、有效期、签发者、SAN、协议和 Cipher。</p>
-          </div>
-          <el-button :icon="Search" type="primary" :loading="loading" @click="queryCertificate">查询</el-button>
-        </div>
-      </header>
-
-      <section class="rounded-2xl border border-gray-100 bg-white p-5 shadow-soft">
-        <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_160px_160px]">
-          <el-input v-model="host" placeholder="openai.com 或 https://openai.com" @keyup.enter="queryCertificate" />
-          <el-input-number v-model="port" class="w-full" :min="1" :max="65535" controls-position="right" />
-          <el-input-number v-model="timeoutMs" class="w-full" :min="1000" :max="60000" :step="1000" controls-position="right" />
-        </div>
-      </section>
-
-      <el-alert v-if="errorMessage" :title="errorMessage" type="error" show-icon />
-
-      <section v-if="result" class="rounded-2xl border border-gray-100 bg-white p-5 shadow-soft">
-        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h2 class="text-sm font-semibold text-gray-900">证书信息</h2>
-          <div class="flex flex-wrap items-center gap-2">
-            <el-tag :type="result.authorized ? 'success' : 'warning'">{{ result.authorized ? '可信' : '未验证' }}</el-tag>
-            <el-tag :type="result.certificate.daysRemaining > 14 ? 'success' : 'danger'">剩余 {{ result.certificate.daysRemaining }} 天</el-tag>
-            <el-button :icon="CopyDocument" @click="copyText(JSON.stringify(result, null, 2), '证书信息已复制')">复制 JSON</el-button>
-          </div>
-        </div>
-        <div class="grid gap-4 lg:grid-cols-2">
-          <div class="info-card"><span>域名</span><strong>{{ result.host }}:{{ result.port }}</strong></div>
-          <div class="info-card"><span>协议 / Cipher</span><strong>{{ result.protocol }} / {{ result.cipher }}</strong></div>
-          <div class="info-card"><span>有效期开始</span><strong>{{ result.certificate.validFrom }}</strong></div>
-          <div class="info-card"><span>有效期结束</span><strong>{{ result.certificate.validTo }}</strong></div>
-          <div class="info-card"><span>Serial Number</span><strong>{{ result.certificate.serialNumber }}</strong></div>
-          <div class="info-card"><span>Fingerprint SHA256</span><strong>{{ result.certificate.fingerprint256 }}</strong></div>
-        </div>
-        <div class="mt-4 grid gap-4 lg:grid-cols-2">
-          <el-table :data="result.certificate.subject" border>
-            <el-table-column prop="key" label="Subject" width="140" />
-            <el-table-column prop="value" label="Value" />
-          </el-table>
-          <el-table :data="result.certificate.issuer" border>
-            <el-table-column prop="key" label="Issuer" width="140" />
-            <el-table-column prop="value" label="Value" />
-          </el-table>
-        </div>
-        <div class="mt-4 rounded-xl border border-gray-100 bg-[#f8fafc] p-4">
-          <div class="mb-2 text-xs font-semibold text-gray-500">Subject Alternative Name</div>
-          <p class="break-words text-sm leading-6 text-gray-700">{{ result.certificate.subjectaltname || '-' }}</p>
-        </div>
-      </section>
-    </div>
-  </div>
+  <div class="h-full min-h-0 overflow-auto bg-[#f8fafc] px-4 pb-4"><div class="mx-auto flex max-w-[1300px] flex-col gap-4">
+    <header class="rounded-2xl border border-gray-100 bg-white px-6 py-5 shadow-soft"><div class="flex flex-wrap items-center gap-3"><div class="min-w-0 flex-1"><h1 class="text-xl font-semibold text-gray-900">SSL 证书查询</h1><p class="mt-1 text-sm text-gray-500">在线查询 TLS 证书，或导入、粘贴本地证书进行离线解析。</p></div><el-button v-if="mode==='online'" :icon="Search" type="primary" :loading="loading" @click="queryCertificate">查询</el-button><el-button v-else-if="mode==='file'" :icon="Upload" type="primary" :loading="loading" @click="importCertificate">选择并解析</el-button><el-button v-else :icon="DocumentChecked" type="primary" :loading="loading" @click="parsePastedCertificate">解析证书</el-button></div></header>
+    <section class="rounded-2xl border border-gray-100 bg-white p-5 shadow-soft"><el-segmented v-model="mode" :options="modeOptions" @change="resetResult"/><div v-if="mode==='online'" class="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_160px_160px]"><el-input v-model="host" placeholder="openai.com 或 https://openai.com" @keyup.enter="queryCertificate"/><el-input-number v-model="port" class="w-full" :min="1" :max="65535" controls-position="right"/><el-input-number v-model="timeoutMs" class="w-full" :min="1000" :max="60000" :step="1000" controls-position="right"/></div><div v-else-if="mode==='file'" class="import-zone mt-4" @click="importCertificate"><el-icon><Upload/></el-icon><div><strong>{{ selectedFileName||'选择证书文件' }}</strong><p>支持 PEM、CRT、CER、DER，最大 10MB；PEM 可包含证书链。</p></div></div><div v-else class="mt-4"><el-input v-model="certificateText" type="textarea" :rows="10" resize="vertical" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"/><div class="mt-2 text-xs text-gray-400">可一次粘贴多段 PEM 证书，按出现顺序解析为证书链。</div></div></section>
+    <el-alert v-if="errorMessage" :title="errorMessage" type="error" show-icon/>
+    <section v-if="result&&certificate" class="rounded-2xl border border-gray-100 bg-white p-5 shadow-soft">
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-sm font-semibold text-gray-900">证书信息</h2><p class="mt-1 text-xs text-gray-400">{{ result.source==='local'?`离线解析 · ${result.sourceName}`:`${result.host}:${result.port}` }}</p></div><div class="flex flex-wrap items-center gap-2"><el-tag v-if="result.authorized!==null&&result.authorized!==undefined" :type="result.authorized?'success':'warning'">{{ result.authorized?'可信':'未验证' }}</el-tag><el-tag v-else type="info">离线证书</el-tag><el-tag v-if="certificate.ca" type="warning">CA</el-tag><el-tag :type="validityTagType">{{ validityLabel }}</el-tag><el-button :icon="CopyDocument" @click="copyText(JSON.stringify(result,null,2),'证书信息已复制')">复制 JSON</el-button></div></div>
+      <div v-if="certificateList.length>1" class="chain-tabs"><button v-for="(item,index) in certificateList" :key="`${item.serialNumber}-${index}`" :class="{active:selectedCertificateIndex===index}" @click="selectedCertificateIndex=index"><span>证书 {{ index+1 }}</span><small>{{ commonName(item)||(item.ca?'CA 证书':item.serialNumber) }}</small></button></div>
+      <div class="grid gap-4 lg:grid-cols-2"><div v-if="result.source!=='local'" class="info-card"><span>域名</span><strong>{{ result.host }}:{{ result.port }}</strong></div><div v-if="result.source!=='local'" class="info-card"><span>协议 / Cipher</span><strong>{{ result.protocol }} / {{ result.cipher }}</strong></div><div class="info-card"><span>有效期开始</span><strong>{{ certificate.validFrom||'-' }}</strong></div><div class="info-card"><span>有效期结束</span><strong>{{ certificate.validTo||'-' }}</strong></div><div class="info-card"><span>Serial Number</span><strong>{{ certificate.serialNumber||'-' }}</strong></div><div class="info-card"><span>Fingerprint SHA256</span><strong>{{ certificate.fingerprint256||'-' }}</strong></div><div v-if="certificate.publicKey" class="info-card"><span>公钥</span><strong>{{ publicKeyDescription }}</strong></div><div v-if="certificate.keyUsage?.length" class="info-card"><span>Key Usage</span><strong>{{ certificate.keyUsage.join(', ') }}</strong></div></div>
+      <div class="mt-4 grid gap-4 lg:grid-cols-2"><el-table :data="certificate.subject" border><el-table-column prop="key" label="Subject" width="140"/><el-table-column prop="value" label="Value"/></el-table><el-table :data="certificate.issuer" border><el-table-column prop="key" label="Issuer" width="140"/><el-table-column prop="value" label="Value"/></el-table></div><div class="mt-4 rounded-xl border border-gray-100 bg-[#f8fafc] p-4"><div class="mb-2 text-xs font-semibold text-gray-500">Subject Alternative Name</div><p class="break-words text-sm leading-6 text-gray-700">{{ certificate.subjectaltname||'-' }}</p></div>
+    </section>
+  </div></div>
 </template>
-
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CopyDocument, Search } from '@element-plus/icons-vue'
+import { CopyDocument, DocumentChecked, Search, Upload } from '@element-plus/icons-vue'
 import { copyText } from '../utils/devTools'
-
-const host = ref('openai.com')
-const port = ref(443)
-const timeoutMs = ref(10000)
-const loading = ref(false)
-const errorMessage = ref('')
-const result = ref(null)
-
-async function queryCertificate() {
-  if (!host.value.trim()) {
-    ElMessage.error('请输入域名')
-    return
-  }
-  loading.value = true
-  errorMessage.value = ''
-  result.value = null
-  try {
-    const response = await window.electronAPI?.devTools?.querySslCertificate?.({
-      host: host.value,
-      port: port.value,
-      timeoutMs: timeoutMs.value,
-    })
-    if (!response?.ok) {
-      errorMessage.value = response?.error || 'SSL 查询失败'
-      return
-    }
-    result.value = response.data
-  } finally {
-    loading.value = false
-  }
-}
+const mode=ref('online'),modeOptions=[{label:'在线查询',value:'online'},{label:'导入证书',value:'file'},{label:'粘贴证书',value:'paste'}]
+const host=ref('openai.com'),port=ref(443),timeoutMs=ref(10000),loading=ref(false),errorMessage=ref(''),result=ref(null),certificateText=ref(''),selectedFileName=ref(''),selectedCertificateIndex=ref(0)
+const certificateList=computed(()=>result.value?.certificates?.length?result.value.certificates:result.value?.certificate?[result.value.certificate]:[])
+const certificate=computed(()=>certificateList.value[selectedCertificateIndex.value]||certificateList.value[0]||null)
+const validityTagType=computed(()=>certificate.value?.daysRemaining<0?'danger':certificate.value?.daysRemaining>14?'success':'warning')
+const validityLabel=computed(()=>certificate.value?.daysRemaining==null?'有效期未知':certificate.value.daysRemaining<0?`已过期 ${Math.abs(certificate.value.daysRemaining)} 天`:`剩余 ${certificate.value.daysRemaining} 天`)
+const publicKeyDescription=computed(()=>{const key=certificate.value?.publicKey;if(!key)return '-';const details=key.details||{};return [key.type,details.namedCurve,details.modulusLength?`${details.modulusLength} bits`:''].filter(Boolean).join(' / ')})
+function commonName(cert){return cert?.subject?.find(item=>item.key==='CN')?.value||''}
+function resetResult(){errorMessage.value='';result.value=null;selectedCertificateIndex.value=0}
+function setResponse(response,fallback){if(!response?.ok){errorMessage.value=response?.error||fallback;return}result.value=response.data;selectedCertificateIndex.value=0}
+async function queryCertificate(){if(!host.value.trim())return ElMessage.error('请输入域名');loading.value=true;resetResult();try{setResponse(await window.electronAPI?.devTools?.querySslCertificate?.({host:host.value,port:port.value,timeoutMs:timeoutMs.value}),'SSL 查询失败')}finally{loading.value=false}}
+async function importCertificate(){if(loading.value)return;const filePath=await window.electronAPI?.devTools?.selectSslCertificateFile?.();if(!filePath)return;selectedFileName.value=filePath.split(/[\\/]/).pop()||filePath;loading.value=true;resetResult();try{setResponse(await window.electronAPI?.devTools?.parseSslCertificate?.({filePath}),'证书解析失败')}finally{loading.value=false}}
+async function parsePastedCertificate(){if(!certificateText.value.trim())return ElMessage.error('请粘贴 PEM 证书内容');loading.value=true;resetResult();try{setResponse(await window.electronAPI?.devTools?.parseSslCertificate?.({text:certificateText.value}),'证书解析失败')}finally{loading.value=false}}
 </script>
-
 <style scoped>
-.shadow-soft { box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06); }
-.info-card { min-width: 0; border: 1px solid #edf2f7; border-radius: 14px; background: #f8fafc; padding: 14px; }
-.info-card span { display: block; color: #64748b; font-size: 12px; }
-.info-card strong { margin-top: 6px; display: block; overflow-wrap: anywhere; color: #111827; font-size: 14px; }
+.shadow-soft{box-shadow:0 4px 14px rgba(15,23,42,.06)}.info-card{min-width:0;border:1px solid #edf2f7;border-radius:14px;background:#f8fafc;padding:14px}.info-card span{display:block;color:#64748b;font-size:12px}.info-card strong{margin-top:6px;display:block;overflow-wrap:anywhere;color:#111827;font-size:14px}.import-zone{display:flex;min-height:110px;align-items:center;justify-content:center;gap:16px;border:1px dashed #cbd5e1;border-radius:14px;background:#f8fafc;cursor:pointer;color:#64748b}.import-zone:hover{border-color:#6366f1;background:#f5f3ff}.import-zone .el-icon{font-size:28px;color:#6366f1}.import-zone strong{display:block;color:#334155;font-size:14px}.import-zone p{margin:4px 0 0;font-size:12px}.chain-tabs{display:flex;gap:8px;margin-bottom:16px;overflow-x:auto;padding-bottom:4px}.chain-tabs button{display:flex;min-width:150px;flex-direction:column;gap:3px;border:1px solid #e2e8f0;border-radius:10px;background:white;padding:8px 10px;text-align:left;cursor:pointer}.chain-tabs button.active{border-color:#6366f1;background:#eef2ff}.chain-tabs span{color:#334155;font-size:12px;font-weight:600}.chain-tabs small{max-width:180px;overflow:hidden;color:#94a3b8;font-size:10px;text-overflow:ellipsis;white-space:nowrap}
 </style>

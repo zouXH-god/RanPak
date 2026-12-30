@@ -19,6 +19,7 @@ export async function getAccountList() {
 export async function saveAccount(account: {
     name: string,
     type: string,
+    auth_mode?: 'api_token' | 'global_api_key',
     access_key_id: string,
     access_key_secret: string,
 }) {

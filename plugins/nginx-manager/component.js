@@ -18,6 +18,235 @@ function showConfirm(msg, title, opts) {
   return inst.appContext.config.globalProperties.$confirm(msg, title, opts)
 }
 
+function stripNginxComments(content) {
+  let result = ''
+  let quote = ''
+  let escaped = false
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i]
+    if (escaped) { result += ch; escaped = false; continue }
+    if (ch === '\\' && quote) { result += ch; escaped = true; continue }
+    if (quote) {
+      result += ch
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; result += ch; continue }
+    if (ch === '#') {
+      while (i < content.length && content[i] !== '\n') i++
+      result += '\n'
+      continue
+    }
+    result += ch
+  }
+  return result
+}
+
+function parseNginxNodes(content) {
+  const source = stripNginxComments(content)
+    .replace(/^\s*```[A-Za-z0-9_-]*\s*$/gm, '')
+    .replace(/\\_/g, '_')
+  let pos = 0
+  function parseLevel(expectClose) {
+    const nodes = []
+    while (pos < source.length) {
+      while (/\s/.test(source[pos] || '')) pos++
+      if (source[pos] === '}') {
+        pos++
+        if (expectClose) return nodes
+        throw new Error('存在多余的右花括号')
+      }
+      if (pos >= source.length) break
+      const start = pos
+      let quote = ''
+      let escaped = false
+      while (pos < source.length) {
+        const ch = source[pos]
+        if (escaped) { escaped = false; pos++; continue }
+        if (ch === '\\' && quote) { escaped = true; pos++; continue }
+        if (quote) { if (ch === quote) quote = ''; pos++; continue }
+        if (ch === '"' || ch === "'") { quote = ch; pos++; continue }
+        if (ch === ';' || ch === '{' || ch === '}') break
+        pos++
+      }
+      const header = source.slice(start, pos).trim()
+      if (!header) {
+        if (source[pos] === '}') continue
+        pos++
+        continue
+      }
+      const space = header.search(/\s/)
+      const name = (space < 0 ? header : header.slice(0, space)).toLowerCase()
+      const args = space < 0 ? '' : header.slice(space).trim()
+      if (source[pos] === ';') {
+        nodes.push({ name, args, children: null })
+        pos++
+      } else if (source[pos] === '{') {
+        pos++
+        nodes.push({ name, args, children: parseLevel(true) })
+      } else {
+        throw new Error('指令 "' + header + '" 缺少分号或配置块')
+      }
+    }
+    if (expectClose) throw new Error('配置块缺少右花括号')
+    return nodes
+  }
+  return parseLevel(false)
+}
+
+function serializeNginxNode(node, indent = '') {
+  const head = node.name + (node.args ? ' ' + node.args : '')
+  if (!node.children) return indent + head + ';'
+  const body = node.children.map((child) => serializeNginxNode(child, indent + '    ')).join('\n')
+  return indent + head + ' {' + (body ? '\n' + body + '\n' + indent : '') + '}'
+}
+
+function directiveValue(nodes, name) {
+  const node = nodes.find((item) => !item.children && item.name === name)
+  return node ? node.args : ''
+}
+
+function hasDirective(nodes, name, test) {
+  return nodes.some((item) => !item.children && item.name === name && (!test || test(item.args)))
+}
+
+function parseLocationNode(node) {
+  const nodes = node.children || []
+  const blk = {
+    mode: 'rewrite', path: node.args || '/', collapsed: false,
+    root: directiveValue(nodes, 'root') || '/var/www/html',
+    index: directiveValue(nodes, 'index') || 'index.html',
+    tryFiles: directiveValue(nodes, 'try_files') || '$uri $uri/ =404',
+    upstream: directiveValue(nodes, 'proxy_pass') || 'http://127.0.0.1:3000',
+    websocket: hasDirective(nodes, 'proxy_set_header', (v) => /^Upgrade\s+/i.test(v)) || hasDirective(nodes, 'proxy_http_version', (v) => v === '1.1'),
+    proxyBufferSize: directiveValue(nodes, 'proxy_buffer_size'),
+    proxyConnectTimeout: directiveValue(nodes, 'proxy_connect_timeout'),
+    proxyReadTimeout: directiveValue(nodes, 'proxy_read_timeout'),
+    proxySendTimeout: directiveValue(nodes, 'proxy_send_timeout'),
+    rewriteRules: '', enableCache: false,
+    cacheExpires: directiveValue(nodes, 'expires') || '7d',
+    cacheTypes: node.args || '~* \\.(js|css|png|jpg|jpeg|gif|ico|svg|woff2?|ttf|eot)$',
+    clientMaxBodySize: directiveValue(nodes, 'client_max_body_size'),
+    customDirectives: ''
+  }
+  const returnValue = directiveValue(nodes, 'return')
+  if (hasDirective(nodes, 'proxy_pass')) blk.mode = 'proxy'
+  else if (hasDirective(nodes, 'deny', (v) => v === 'all')) blk.mode = 'deny'
+  else if (/^301\s+/.test(returnValue)) { blk.mode = 'redirect'; blk.upstream = returnValue.replace(/^301\s+/, '') }
+  else if (hasDirective(nodes, 'root') || hasDirective(nodes, 'try_files') || hasDirective(nodes, 'index')) blk.mode = 'static'
+  else if (/^[~^]/.test(node.args || '') && hasDirective(nodes, 'expires')) blk.mode = 'cache'
+
+  const standard = new Set([
+    'root', 'index', 'try_files', 'proxy_pass', 'proxy_buffer_size', 'proxy_connect_timeout',
+    'proxy_read_timeout', 'proxy_send_timeout', 'client_max_body_size', 'expires'
+  ])
+  const standardProxyHeaders = new Set([
+    'Host $host', 'X-Real-IP $remote_addr', 'X-Forwarded-For $proxy_add_x_forwarded_for',
+    'X-Forwarded-Proto $scheme', 'Upgrade $http_upgrade', 'Connection "upgrade"'
+  ])
+  const rewrite = []
+  const custom = []
+  blk.enableCache = blk.mode !== 'cache' && hasDirective(nodes, 'expires')
+  for (const child of nodes) {
+    if (child.name === 'rewrite') { rewrite.push(serializeNginxNode(child)); continue }
+    if (standard.has(child.name)) continue
+    if (child.name === 'deny' && blk.mode === 'deny') continue
+    if (child.name === 'return' && (blk.mode === 'deny' || blk.mode === 'redirect')) continue
+    if (child.name === 'proxy_http_version' && blk.websocket && child.args === '1.1') continue
+    if (child.name === 'proxy_set_header' && standardProxyHeaders.has(child.args)) continue
+    if (blk.mode === 'cache' && ((child.name === 'access_log' && child.args === 'off') || child.name === 'add_header')) continue
+    if (child.name === 'add_header' && blk.enableCache && /^Cache-Control\s+/i.test(child.args)) continue
+    custom.push(serializeNginxNode(child))
+  }
+  blk.rewriteRules = rewrite.join('\n')
+  blk.customDirectives = custom.join('\n')
+  return blk
+}
+
+function parseSiteOrchestration(content) {
+  let root
+  try { root = parseNginxNodes(content) } catch (error) { return { ok: false, error: error.message } }
+  const isMainConfig = root.some((node) => node.children && (node.name === 'http' || node.name === 'stream'))
+  if (isMainConfig) {
+    const sections = root.filter((node) => node.children).map((node) => ({
+      collapsed: false,
+      name: node.name,
+      args: node.args,
+      directives: (node.children || []).filter((child) => !child.children).map((child) => serializeNginxNode(child)).join('\n'),
+      children: (node.children || []).filter((child) => child.children).map((child) => ({
+        collapsed: false,
+        name: child.name,
+        args: child.args,
+        content: (child.children || []).map((nested) => serializeNginxNode(nested)).join('\n')
+      }))
+    }))
+    const warnings = []
+    if (/(^|\n)\s*#/.test(content)) warnings.push('源码注释不会进入编排字段，重新生成后注释将被移除。')
+    if (/^\s*```/m.test(content) || /\\_/.test(content)) warnings.push('已自动清理粘贴内容中的 Markdown 代码围栏和转义下划线。')
+    return {
+      ok: true,
+      warnings,
+      data: {
+        mode: 'main',
+        globalDirectives: root.filter((node) => !node.children).map((node) => serializeNginxNode(node)).join('\n'),
+        sections
+      }
+    }
+  }
+  const servers = root.filter((node) => node.name === 'server' && node.children)
+  if (!servers.length) return { ok: false, error: '未找到顶层 server 配置块' }
+  const knownServer = new Set([
+    'listen', 'server_name', 'ssl_certificate', 'ssl_certificate_key', 'client_max_body_size',
+    'access_log', 'error_log', 'gzip', 'location'
+  ])
+  let parsedServers = servers.map((server) => {
+    const nodes = server.children || []
+    const locations = nodes.filter((node) => node.name === 'location' && node.children)
+    const sslCertificate = directiveValue(nodes, 'ssl_certificate')
+    return {
+      collapsed: false,
+      listens: nodes.filter((node) => node.name === 'listen' && !node.children).map((node) => node.args).join('\n') || '80',
+      serverName: directiveValue(nodes, 'server_name') || 'example.com',
+      sslCertificate,
+      sslCertificateKey: directiveValue(nodes, 'ssl_certificate_key'),
+      clientMaxBodySize: directiveValue(nodes, 'client_max_body_size'),
+      gzip: hasDirective(nodes, 'gzip', (value) => value === 'on'),
+      accessLog: directiveValue(nodes, 'access_log'),
+      errorLog: directiveValue(nodes, 'error_log'),
+      customDirectives: nodes.filter((node) => !knownServer.has(node.name)).map((node) => serializeNginxNode(node)).join('\n'),
+      locations: locations.map(parseLocationNode),
+      usesSsl: hasDirective(nodes, 'listen', (value) => /\bssl\b/.test(value)) || !!sslCertificate,
+      redirectHttps: false,
+      redirectTarget: directiveValue(nodes, 'return')
+    }
+  })
+  const redirectIndexes = new Set()
+  parsedServers.forEach((redirect, index) => {
+    if (redirect.sslCertificate || redirect.locations.length || !/^301\s+https:\/\/\$host\$request_uri$/i.test(redirect.redirectTarget)) return
+    if (!redirect.listens.split('\n').every((value) => /(?:^|:)80(?:\s|$)/.test(value.trim()))) return
+    const target = parsedServers.find((candidate, candidateIndex) => candidateIndex !== index && candidate.serverName === redirect.serverName && candidate.usesSsl)
+    if (!target) return
+    target.redirectHttps = true
+    redirectIndexes.add(index)
+  })
+  parsedServers = parsedServers.filter((server, index) => !redirectIndexes.has(index)).map(({ redirectTarget, ...server }) => server)
+  const extraRoot = root.filter((node) => node.name !== 'server')
+  const warnings = []
+  if (/(^|\n)\s*#/.test(content)) warnings.push('源码注释不会进入可视化字段，重新生成后注释将被移除。')
+  if (/^\s*```/m.test(content) || /\\_/.test(content)) warnings.push('已自动清理粘贴内容中的 Markdown 代码围栏和转义下划线。')
+  if (extraRoot.length) warnings.push('检测到 server 之外的顶层配置块，将按原结构保留在生成结果前部。')
+  if (parsedServers.some((server) => !server.locations.length)) warnings.push('部分 server 没有 location 下级块，可在对应上级块中添加。')
+  return {
+    ok: true,
+    warnings,
+    data: {
+      mode: 'site',
+      servers: parsedServers,
+      prefix: extraRoot.map((node) => serializeNginxNode(node)).join('\n\n')
+    }
+  }
+}
+
 ctx.exports = {
   props: {
     profileId: { type: String, default: '' },
@@ -210,21 +439,276 @@ ctx.exports = {
     </template>
 
     <!-- 站点编辑弹窗 -->
-    <el-dialog v-model="siteEditorVisible" :title="siteEditorName ? '编辑: ' + siteEditorName : '新建站点'" width="70vw" top="5vh" :close-on-click-modal="false" append-to-body>
-      <div v-if="siteEditorIsNew" class="new-site-form mb-3">
+    <el-dialog v-model="siteEditorVisible" :title="siteEditorName ? '编辑: ' + siteEditorName : '新建站点'" width="94vw" top="3vh" class="nginx-site-editor-dialog" :close-on-click-modal="false" append-to-body>
+      <div class="site-editor-split">
+        <section class="site-editor-pane site-form-pane" :class="{ 'is-unavailable': !siteFormAvailable }">
+          <div class="site-editor-pane-head">
+            <div>
+              <strong>可视化编排</strong>
+              <span v-if="siteParseSummary" class="site-parse-summary">{{ siteParseSummary }}</span>
+            </div>
+            <el-tag v-if="siteFormAvailable" size="small" type="success" effect="plain">双向同步</el-tag>
+          </div>
+          <el-alert v-if="!siteFormAvailable" type="warning" :closable="false" show-icon class="mb-3" title="当前源码无法解析，请先在右侧补全 Nginx 配置结构。" />
+          <el-alert v-else-if="siteParseWarnings.length" type="warning" :closable="false" show-icon class="mb-3">
+            <template #title>配置已自动解析，以下内容请确认</template>
+            <div v-for="(warning, wi) in siteParseWarnings" :key="wi" class="text-xs">{{ warning }}</div>
+          </el-alert>
+          <div class="new-site-form">
+            <div v-if="siteEditorIsNew" class="hierarchy-file-row">
+              <el-input v-model="newSiteFilename" size="small" placeholder="配置文件名，如 mysite.conf">
+                <template #prepend>文件名</template>
+              </el-input>
+              <code class="new-site-save-path">{{ siteDir() }}</code>
+            </div>
+            <template v-if="configEditorMode === 'main'">
+              <div class="main-config-header">
+                <div>
+                  <strong>主配置层级</strong>
+                  <span class="site-parse-summary">全局指令 → HTTP / Stream / Events → Server / Upstream</span>
+                </div>
+                <el-dropdown trigger="click" @command="addMainSection">
+                  <el-button size="small" type="primary" plain :icon="Plus">新建上级块</el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="http">HTTP 块</el-dropdown-item>
+                      <el-dropdown-item command="stream">Stream 块</el-dropdown-item>
+                      <el-dropdown-item command="events">Events 块</el-dropdown-item>
+                      <el-dropdown-item command="server">Server 块</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+              </div>
+              <div class="global-directives-card">
+                <div class="main-field-title">全局指令</div>
+                <el-input v-model="mainGlobalDirectives" type="textarea" :rows="5" placeholder="user nginx;\nworker_processes auto;\nerror_log /var/log/nginx/error.log notice;\npid /run/nginx.pid;" @input="regenerateSiteConfig" />
+              </div>
+
+              <div v-for="(section, sectionIndex) in mainConfigSections" :key="sectionIndex" class="server-block-card main-section-card">
+                <div class="server-block-head" @click="section.collapsed = !section.collapsed">
+                  <el-icon class="loc-block-arrow" :class="{ 'is-collapsed': section.collapsed }"><Back /></el-icon>
+                  <el-tag size="small" :type="section.name === 'stream' ? 'warning' : section.name === 'http' ? 'primary' : 'info'">{{ section.name.toUpperCase() }}</el-tag>
+                  <strong class="server-block-name">{{ section.args || section.name + ' 上级块' }}</strong>
+                  <span class="child-count">{{ section.children.length }} 个下级块</span>
+                  <div class="flex-1"></div>
+                  <el-button :icon="Delete" text type="danger" size="small" @click.stop="removeMainSection(sectionIndex)" />
+                </div>
+                <div v-show="!section.collapsed" class="server-block-body">
+                  <el-form label-position="left" label-width="84px" size="small">
+                    <div class="advanced-opts-grid">
+                      <el-form-item label="块类型">
+                        <el-select v-model="section.name" filterable allow-create class="w-full" @change="regenerateSiteConfig">
+                          <el-option value="http" label="http" /><el-option value="stream" label="stream" />
+                          <el-option value="events" label="events" /><el-option value="server" label="server" />
+                        </el-select>
+                      </el-form-item>
+                      <el-form-item label="块参数"><el-input v-model="section.args" placeholder="通常留空" @input="regenerateSiteConfig" /></el-form-item>
+                      <el-form-item label="直属指令" class="grid-full">
+                        <el-input v-model="section.directives" type="textarea" :rows="7" placeholder="该块直属的 include、日志及其他指令" @input="regenerateSiteConfig" />
+                      </el-form-item>
+                    </div>
+                  </el-form>
+                  <div class="child-blocks-header">
+                    <div><strong>下级配置块</strong><span class="child-count">Server、Upstream、Map 等</span></div>
+                    <el-dropdown trigger="click" @command="(name) => addMainChild(section, name)">
+                      <el-button size="small" type="success" plain :icon="Plus">新建下级块</el-button>
+                      <template #dropdown>
+                        <el-dropdown-menu>
+                          <el-dropdown-item command="server">Server 块</el-dropdown-item>
+                          <el-dropdown-item command="upstream">Upstream 块</el-dropdown-item>
+                          <el-dropdown-item command="map">Map 块</el-dropdown-item>
+                          <el-dropdown-item command="location">Location 块</el-dropdown-item>
+                        </el-dropdown-menu>
+                      </template>
+                    </el-dropdown>
+                  </div>
+                  <div v-for="(child, childIndex) in section.children" :key="childIndex" class="loc-block-card hierarchy-child-card main-child-card">
+                    <div class="loc-block-head" @click="child.collapsed = !child.collapsed">
+                      <el-icon class="loc-block-arrow" :class="{ 'is-collapsed': child.collapsed }"><Back /></el-icon>
+                      <el-tag size="small" type="success">{{ child.name.toUpperCase() }}</el-tag>
+                      <code class="loc-block-path">{{ child.args || '无参数' }}</code>
+                      <div class="flex-1"></div>
+                      <el-button :icon="Delete" text type="danger" size="small" @click.stop="removeMainChild(section, childIndex)" />
+                    </div>
+                    <div v-show="!child.collapsed" class="loc-block-body">
+                      <el-form label-position="left" label-width="82px" size="small">
+                        <div class="loc-block-grid">
+                          <el-form-item label="块类型"><el-input v-model="child.name" placeholder="server" @input="regenerateSiteConfig" /></el-form-item>
+                          <el-form-item label="块参数"><el-input v-model="child.args" placeholder="如 email_server_smtp" @input="regenerateSiteConfig" /></el-form-item>
+                          <el-form-item label="块内配置" class="grid-full">
+                            <el-input v-model="child.content" type="textarea" :rows="10" placeholder="listen 465 ssl;\nproxy_pass email_server_smtp;" @input="regenerateSiteConfig" />
+                          </el-form-item>
+                        </div>
+                      </el-form>
+                    </div>
+                  </div>
+                  <div v-if="!section.children.length" class="empty-child-blocks">暂无下级配置块</div>
+                </div>
+              </div>
+              <div v-if="!mainConfigSections.length" class="empty-server-blocks">暂无主配置块，点击“新建上级块”添加</div>
+            </template>
+            <template v-else>
+            <div class="server-blocks-header">
+              <div>
+                <strong>Server 上级块</strong>
+                <span class="site-parse-summary">每个上级块独立维护监听、域名、SSL 和 Location</span>
+              </div>
+              <el-button size="small" type="primary" plain :icon="Plus" @click="addServerBlock">新建上级块</el-button>
+            </div>
+
+            <div v-for="(server, si) in siteServerBlocks" :key="si" class="server-block-card">
+              <div class="server-block-head" @click="server.collapsed = !server.collapsed">
+                <el-icon class="loc-block-arrow" :class="{ 'is-collapsed': server.collapsed }"><Back /></el-icon>
+                <el-tag size="small" type="primary">SERVER {{ si + 1 }}</el-tag>
+                <strong class="server-block-name">{{ server.serverName || '未设置域名' }}</strong>
+                <el-tag v-for="listen in server.listens.split('\\n').filter(Boolean)" :key="listen" size="small" type="info" effect="plain">{{ listen }}</el-tag>
+                <div class="flex-1"></div>
+                <el-button :icon="Delete" text type="danger" size="small" @click.stop="removeServerBlock(si)" />
+              </div>
+              <div v-show="!server.collapsed" class="server-block-body">
+                <el-form label-position="left" label-width="92px" size="small">
+                  <div class="advanced-opts-grid">
+                    <el-form-item label="监听配置" class="grid-full">
+                      <el-input v-model="server.listens" type="textarea" :rows="3" placeholder="每行一个，如：\n8000\n[::]:8000\n443 ssl" @input="regenerateSiteConfig" />
+                    </el-form-item>
+                    <el-form-item label="域名" class="grid-full">
+                      <el-input v-model="server.serverName" placeholder="sql.s1f.ren" @input="regenerateSiteConfig" />
+                    </el-form-item>
+                    <el-form-item label="SSL 证书">
+                      <el-select
+                        v-model="server.sslCertificate"
+                        class="w-full"
+                        placeholder="选择已扫描证书或输入路径"
+                        clearable
+                        filterable
+                        allow-create
+                        default-first-option
+                        @change="(path) => onServerCertSelectionChange(server, path)"
+                      >
+                        <el-option v-for="cert in availableCerts" :key="cert.path" :value="cert.path" :label="cert.subject || cert.path">
+                          <div class="server-cert-option">
+                            <span class="server-cert-option-name">{{ cert.subject || cert.path }}</span>
+                            <span class="server-cert-option-path">{{ cert.path }}</span>
+                            <el-tag v-if="cert.expired" size="small" type="danger">已过期</el-tag>
+                            <el-tag v-else-if="cert.daysLeft != null && cert.daysLeft <= 30" size="small" type="warning">{{ cert.daysLeft }}天</el-tag>
+                          </div>
+                        </el-option>
+                      </el-select>
+                    </el-form-item>
+                    <el-form-item label="SSL 私钥">
+                      <el-input v-model="server.sslCertificateKey" placeholder="/etc/nginx/certificate/site.key" @input="regenerateSiteConfig" />
+                    </el-form-item>
+                    <el-form-item label="HTTP 跳转">
+                      <el-switch v-model="server.redirectHttps" :disabled="!server.sslCertificate" active-text="自动跳转 HTTPS" @change="regenerateSiteConfig" />
+                    </el-form-item>
+                    <el-form-item label="请求体限制">
+                      <el-input v-model="server.clientMaxBodySize" placeholder="如 5000M" @input="regenerateSiteConfig" />
+                    </el-form-item>
+                    <el-form-item label="启用 Gzip">
+                      <el-switch v-model="server.gzip" @change="regenerateSiteConfig" />
+                    </el-form-item>
+                    <el-form-item label="Access Log">
+                      <el-input v-model="server.accessLog" placeholder="/var/log/nginx/access.log" @input="regenerateSiteConfig" />
+                    </el-form-item>
+                    <el-form-item label="Error Log">
+                      <el-input v-model="server.errorLog" placeholder="/var/log/nginx/error.log" @input="regenerateSiteConfig" />
+                    </el-form-item>
+                    <el-form-item label="自定义指令" class="grid-full">
+                      <el-input v-model="server.customDirectives" type="textarea" :rows="2" placeholder="Server 块内的其他指令" @input="regenerateSiteConfig" />
+                    </el-form-item>
+                  </div>
+                </el-form>
+
+                <div class="child-blocks-header">
+                  <div><strong>Location 下级块</strong><span class="child-count">{{ server.locations.length }} 个</span></div>
+                  <el-dropdown trigger="click" @command="(mode) => addLocationBlock(server, mode)">
+                    <el-button size="small" type="success" plain :icon="Plus">新建下级块</el-button>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item command="proxy">反向代理</el-dropdown-item>
+                        <el-dropdown-item command="static">静态文件</el-dropdown-item>
+                        <el-dropdown-item command="rewrite">伪静态/重写</el-dropdown-item>
+                        <el-dropdown-item command="cache">静态资源缓存</el-dropdown-item>
+                        <el-dropdown-item command="deny">禁止访问</el-dropdown-item>
+                        <el-dropdown-item command="redirect">301 重定向</el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
+                </div>
+
+                <div v-for="(blk, bi) in server.locations" :key="bi" class="loc-block-card hierarchy-child-card">
+                  <div class="loc-block-head" @click="blk.collapsed = !blk.collapsed">
+                    <el-icon class="loc-block-arrow" :class="{ 'is-collapsed': blk.collapsed }"><Back /></el-icon>
+                    <el-tag size="small" :type="blockModeTag(blk.mode)">{{ blockModeLabel(blk.mode) }}</el-tag>
+                    <code class="loc-block-path">{{ blk.path || '/' }}</code>
+                    <div class="flex-1"></div>
+                    <el-button :icon="Delete" text type="danger" size="small" @click.stop="removeLocationBlock(server, bi)" />
+                  </div>
+                  <div v-show="!blk.collapsed" class="loc-block-body">
+                    <el-form label-position="left" label-width="88px" size="small">
+                      <div class="loc-block-grid">
+                        <el-form-item label="路径"><el-input v-model="blk.path" placeholder="/" @input="regenerateSiteConfig" /></el-form-item>
+                        <el-form-item label="模式">
+                          <el-select v-model="blk.mode" class="w-full" @change="regenerateSiteConfig">
+                            <el-option value="proxy" label="反向代理" /><el-option value="static" label="静态文件" />
+                            <el-option value="rewrite" label="伪静态/重写" /><el-option value="cache" label="静态资源缓存" />
+                            <el-option value="deny" label="禁止访问" /><el-option value="redirect" label="301 重定向" />
+                          </el-select>
+                        </el-form-item>
+                        <template v-if="blk.mode === 'proxy'">
+                          <el-form-item label="上游地址"><el-input v-model="blk.upstream" placeholder="http://127.0.0.1:8699" @input="regenerateSiteConfig" /></el-form-item>
+                          <el-form-item label="WebSocket"><el-switch v-model="blk.websocket" @change="regenerateSiteConfig" /></el-form-item>
+                          <el-form-item label="连接超时"><el-input v-model="blk.proxyConnectTimeout" placeholder="60s" @input="regenerateSiteConfig" /></el-form-item>
+                          <el-form-item label="读取超时"><el-input v-model="blk.proxyReadTimeout" placeholder="60s" @input="regenerateSiteConfig" /></el-form-item>
+                          <el-form-item label="发送超时"><el-input v-model="blk.proxySendTimeout" placeholder="60s" @input="regenerateSiteConfig" /></el-form-item>
+                          <el-form-item label="缓冲区"><el-input v-model="blk.proxyBufferSize" placeholder="16k" @input="regenerateSiteConfig" /></el-form-item>
+                        </template>
+                        <template v-if="blk.mode === 'static'">
+                          <el-form-item label="根目录"><el-input v-model="blk.root" placeholder="/var/www/html" @input="regenerateSiteConfig" /></el-form-item>
+                          <el-form-item label="索引文件"><el-input v-model="blk.index" placeholder="index.html" @input="regenerateSiteConfig" /></el-form-item>
+                          <el-form-item label="try_files" class="grid-full"><el-input v-model="blk.tryFiles" @input="regenerateSiteConfig" /></el-form-item>
+                        </template>
+                        <template v-if="blk.mode === 'rewrite'">
+                          <el-form-item label="重写规则" class="grid-full"><el-input v-model="blk.rewriteRules" type="textarea" :rows="3" @input="regenerateSiteConfig" /></el-form-item>
+                        </template>
+                        <template v-if="blk.mode === 'cache'">
+                          <el-form-item label="匹配规则"><el-input v-model="blk.cacheTypes" @input="regenerateSiteConfig" /></el-form-item>
+                          <el-form-item label="过期时间"><el-input v-model="blk.cacheExpires" placeholder="7d" @input="regenerateSiteConfig" /></el-form-item>
+                        </template>
+                        <template v-if="blk.mode === 'redirect'">
+                          <el-form-item label="目标地址" class="grid-full"><el-input v-model="blk.upstream" @input="regenerateSiteConfig" /></el-form-item>
+                        </template>
+                        <el-form-item v-if="blk.mode !== 'deny' && blk.mode !== 'redirect'" label="请求体限制">
+                          <el-input v-model="blk.clientMaxBodySize" placeholder="5000M" @input="regenerateSiteConfig" />
+                        </el-form-item>
+                        <el-form-item v-if="blk.mode !== 'deny'" label="自定义指令" class="grid-full">
+                          <el-input v-model="blk.customDirectives" type="textarea" :rows="2" @input="regenerateSiteConfig" />
+                        </el-form-item>
+                      </div>
+                    </el-form>
+                  </div>
+                </div>
+                <div v-if="!server.locations.length" class="empty-child-blocks">暂无下级块，点击“新建下级块”添加 Location</div>
+              </div>
+            </div>
+            <div v-if="!siteServerBlocks.length" class="empty-server-blocks">暂无 Server 上级块，点击“新建上级块”开始编排</div>
+            </template>
+
+        <template v-if="false">
         <el-form label-position="left" label-width="90px" size="small">
-          <el-form-item label="文件名">
+          <el-form-item v-if="siteEditorIsNew" label="文件名">
             <el-input v-model="newSiteFilename" placeholder="如 mysite.conf" />
           </el-form-item>
-          <el-form-item label="保存到">
+          <el-form-item v-if="siteEditorIsNew" label="保存到">
             <code class="new-site-save-path">{{ siteDir() }}</code>
           </el-form-item>
           <el-form-item label="域名">
-            <el-input v-model="newSiteDomain" placeholder="如 example.com（多个用空格分隔）" />
+            <el-input v-model="newSiteDomain" placeholder="如 example.com（多个用空格分隔）" @input="onSiteDomainInput" />
           </el-form-item>
           <el-form-item label="SSL 证书">
-            <el-select v-model="newSiteCertIndex" placeholder="不启用 HTTPS" clearable class="w-full" @change="regenerateSiteConfig">
+            <el-select v-model="newSiteCertIndex" placeholder="不启用 HTTPS" clearable class="w-full" @change="onCertSelectionChange">
               <el-option :value="-1" label="不启用 HTTPS" />
+              <el-option v-if="parsedSslCertificate" :value="-2" :label="'保留已解析证书: ' + parsedSslCertificate" />
               <el-option v-for="(c, i) in availableCerts" :key="i" :value="i">
                 <span>{{ c.subject }}</span>
                 <span v-if="c.domains?.length > 1" class="text-gray-400 text-xs ml-1">(+{{ c.domains.length - 1 }}域名)</span>
@@ -390,8 +874,23 @@ ctx.exports = {
         <div class="flex justify-end mt-2 mb-1">
           <el-button size="small" text type="primary" @click="regenerateSiteConfig">重新生成配置</el-button>
         </div>
+        </template>
+          </div>
+        </section>
+        <section class="site-editor-pane site-source-pane">
+          <div class="site-editor-pane-head">
+            <div>
+              <strong>Nginx 源码</strong>
+              <span class="site-parse-summary">输入后自动解析到左侧</span>
+            </div>
+            <el-tag v-if="sourceSyncState === 'parsing'" size="small" type="warning" effect="plain">解析中</el-tag>
+            <el-tag v-else-if="sourceSyncState === 'error'" size="small" type="danger" effect="plain">解析失败</el-tag>
+            <el-tag v-else size="small" type="success" effect="plain">已同步</el-tag>
+          </div>
+          <el-alert v-if="siteSourceParseError" :title="siteSourceParseError" type="error" :closable="false" show-icon class="mb-2" />
+          <el-input v-model="siteEditorContent" type="textarea" :rows="36" spellcheck="false" class="nginx-editor site-source-editor" @input="onSiteSourceInput" />
+        </section>
       </div>
-      <el-input v-model="siteEditorContent" type="textarea" :rows="siteEditorIsNew ? 16 : 22" spellcheck="false" class="nginx-editor" />
       <template #footer>
         <el-button @click="siteEditorVisible = false">取消</el-button>
         <el-button @click="doTestAndSave" :loading="savingSite">测试并保存</el-button>
@@ -536,11 +1035,24 @@ ctx.exports = {
     const siteEditorName = ref('')
     const siteEditorContent = ref('')
     const siteEditorIsNew = ref(false)
+    const siteParseWarnings = ref([])
+    const siteParseSummary = ref('')
+    const siteFormAvailable = ref(true)
+    const sourceSyncState = ref('synced')
+    const siteSourceParseError = ref('')
     const savingSite = ref(false)
     const newSiteFilename = ref('')
     const newSiteDomain = ref('')
     const newSiteCertIndex = ref(-1)
     const newSiteBlocks = ref([])
+    const siteServerBlocks = ref([])
+    const configEditorMode = ref('site')
+    const mainGlobalDirectives = ref('')
+    const mainConfigSections = ref([])
+    const parsedSslCertificate = ref('')
+    const parsedSslCertificateKey = ref('')
+    const siteUsesSsl = ref(false)
+    const preservedTopLevelConfig = ref('')
     const newSiteServerOpts = ref({
       clientMaxBodySize: '',
       gzip: false,
@@ -571,6 +1083,25 @@ ctx.exports = {
         cacheTypes: '~* \\.(js|css|png|jpg|jpeg|gif|ico|svg|woff2?|ttf|eot)$',
         clientMaxBodySize: '',
         customDirectives: ''
+      }
+    }
+
+    function createServerBlock(options = {}) {
+      return {
+        collapsed: false,
+        listens: '80',
+        serverName: 'example.com',
+        sslCertificate: '',
+        sslCertificateKey: '',
+        redirectHttps: false,
+        clientMaxBodySize: '',
+        gzip: false,
+        accessLog: '',
+        errorLog: '',
+        customDirectives: '',
+        locations: [createBlock('static', '/')],
+        usesSsl: false,
+        ...options
       }
     }
 
@@ -610,6 +1141,7 @@ ctx.exports = {
     const dirBrowserLoading = ref(false)
     const dirBrowserSelected = ref('')
     const dirBrowserTarget = ref('')
+    let siteSourceParseTimer = null
 
     const statusLabel = computed(() => {
       const map = { active: '运行中', inactive: '已停止', failed: '异常' }
@@ -957,19 +1489,83 @@ ctx.exports = {
     async function editSite(row) {
       const fp = row.fullPath || (siteDir() + '/' + row.name)
       const r = await exec("sudo cat '" + fp + "' 2>/dev/null")
+      if (r.code !== 0) {
+        showMessage('读取配置失败: ' + (r.stderr || r.stdout || fp), 'error')
+        return
+      }
       siteEditorName.value = row.name
       siteEditorContent.value = r.stdout
       siteEditorIsNew.value = false
+      clearTimeout(siteSourceParseTimer)
+      const parsed = applySiteOrchestration(r.stdout)
+      sourceSyncState.value = parsed ? 'synced' : 'error'
       siteEditorVisible.value = true
       currentEditingRow = row
+    }
+
+    function applySiteOrchestration(content, preserveFormOnError = false) {
+      const parsed = parseSiteOrchestration(content)
+      if (!parsed.ok) {
+        siteSourceParseError.value = parsed.error
+        siteFormAvailable.value = false
+        siteParseSummary.value = preserveFormOnError ? '源码解析失败 · 保留上次有效结果' : '等待有效的 server 配置'
+        if (!preserveFormOnError) {
+          siteParseWarnings.value = []
+        }
+        return false
+      }
+      const data = parsed.data
+      configEditorMode.value = data.mode
+      if (data.mode === 'main') {
+        mainGlobalDirectives.value = data.globalDirectives
+        mainConfigSections.value = data.sections
+        preservedTopLevelConfig.value = ''
+      } else {
+        siteServerBlocks.value = data.servers
+        preservedTopLevelConfig.value = data.prefix || ''
+      }
+      siteParseWarnings.value = parsed.warnings
+      if (data.mode === 'main') {
+        const childCount = data.sections.reduce((sum, section) => sum + section.children.length, 0)
+        siteParseSummary.value = '主配置 · ' + data.sections.length + ' 个上级块 · ' + childCount + ' 个下级块'
+      } else {
+        const locationCount = data.servers.reduce((sum, server) => sum + server.locations.length, 0)
+        siteParseSummary.value = '站点配置 · ' + data.servers.length + ' 个 Server · ' + locationCount + ' 个 Location'
+      }
+      siteSourceParseError.value = ''
+      siteFormAvailable.value = true
+      return true
+    }
+
+    function onSiteSourceInput() {
+      clearTimeout(siteSourceParseTimer)
+      sourceSyncState.value = 'parsing'
+      siteSourceParseError.value = ''
+      siteSourceParseTimer = setTimeout(() => {
+        const parsed = applySiteOrchestration(siteEditorContent.value, true)
+        sourceSyncState.value = parsed ? 'synced' : 'error'
+      }, 350)
     }
 
     function newSite() {
       siteEditorName.value = ''
       siteEditorIsNew.value = true
+      siteParseWarnings.value = []
+      siteParseSummary.value = '新配置 · 可视化编排'
+      siteFormAvailable.value = true
+      sourceSyncState.value = 'synced'
+      siteSourceParseError.value = ''
+      configEditorMode.value = 'site'
+      mainGlobalDirectives.value = ''
+      mainConfigSections.value = []
       newSiteFilename.value = ''
       newSiteDomain.value = ''
       newSiteCertIndex.value = -1
+      parsedSslCertificate.value = ''
+      parsedSslCertificateKey.value = ''
+      siteUsesSsl.value = false
+      preservedTopLevelConfig.value = ''
+      siteServerBlocks.value = [createServerBlock()]
       newSiteBlocks.value = [createBlock('static', '/')]
       newSiteServerOpts.value = {
         clientMaxBodySize: '', gzip: false, accessLog: '', errorLog: '', customDirectives: ''
@@ -1067,65 +1663,168 @@ ctx.exports = {
       return lines
     }
 
+    function addServerBlock() {
+      siteServerBlocks.value.push(createServerBlock({ locations: [] }))
+      regenerateSiteConfig()
+    }
+
+    function removeServerBlock(index) {
+      siteServerBlocks.value.splice(index, 1)
+      regenerateSiteConfig()
+    }
+
+    function addLocationBlock(server, mode) {
+      const defaults = { proxy: '/api', static: '/', rewrite: '/', cache: '/', deny: '/hidden', redirect: '/old' }
+      server.locations.push(createBlock(mode, defaults[mode] || '/'))
+      regenerateSiteConfig()
+    }
+
+    function removeLocationBlock(server, index) {
+      server.locations.splice(index, 1)
+      regenerateSiteConfig()
+    }
+
+    function directiveArgs(value, name) {
+      return String(value || '').trim().replace(new RegExp('^' + name + '\\s+', 'i'), '').replace(/;\s*$/, '')
+    }
+
+    function addMainSection(name = 'http') {
+      mainConfigSections.value.push({ collapsed: false, name, args: '', directives: '', children: [] })
+      regenerateSiteConfig()
+    }
+
+    function removeMainSection(index) {
+      mainConfigSections.value.splice(index, 1)
+      regenerateSiteConfig()
+    }
+
+    function addMainChild(section, name) {
+      section.children.push({ collapsed: false, name: name || 'server', args: '', content: '' })
+      regenerateSiteConfig()
+    }
+
+    function removeMainChild(section, index) {
+      section.children.splice(index, 1)
+      regenerateSiteConfig()
+    }
+
+    function pushIndentedText(lines, content, indent) {
+      const text = String(content || '').trim()
+      if (!text) return
+      for (const line of text.split('\n')) lines.push(indent + line.trimEnd())
+    }
+
+    function regenerateMainConfig() {
+      const I = '    '
+      const lines = []
+      pushIndentedText(lines, mainGlobalDirectives.value, '')
+      if (lines.length && mainConfigSections.value.length) lines.push('')
+      mainConfigSections.value.forEach((section, sectionIndex) => {
+        const sectionName = String(section.name || 'http').trim()
+        lines.push(sectionName + (section.args?.trim() ? ' ' + section.args.trim() : '') + ' {')
+        pushIndentedText(lines, section.directives, I)
+        for (const child of section.children || []) {
+          if (lines[lines.length - 1] !== sectionName + ' {') lines.push('')
+          const childName = String(child.name || 'server').trim()
+          lines.push(I + childName + (child.args?.trim() ? ' ' + child.args.trim() : '') + ' {')
+          pushIndentedText(lines, child.content, I + I)
+          lines.push(I + '}')
+        }
+        lines.push('}')
+        if (sectionIndex < mainConfigSections.value.length - 1) lines.push('')
+      })
+      siteEditorContent.value = lines.join('\n').trimEnd() + '\n'
+      sourceSyncState.value = 'synced'
+      siteSourceParseError.value = ''
+      siteFormAvailable.value = true
+    }
+
     function regenerateSiteConfig() {
-      const domain = newSiteDomain.value.trim() || 'example.com'
-      const useSsl = newSiteCertIndex.value >= 0
-      const cert = useSsl ? availableCerts.value[newSiteCertIndex.value] : null
-      const opts = newSiteServerOpts.value
+      if (configEditorMode.value === 'main') {
+        regenerateMainConfig()
+        return
+      }
       const I = '    '
       let lines = []
 
-      if (useSsl) {
+      if (preservedTopLevelConfig.value.trim()) {
+        lines.push(preservedTopLevelConfig.value.trim())
+        lines.push('')
+      }
+
+      for (const server of siteServerBlocks.value) {
+        if (server.redirectHttps && server.sslCertificate) {
+          lines.push('server {')
+          lines.push(I + 'listen 80;')
+          lines.push(I + 'server_name ' + (directiveArgs(server.serverName, 'server_name') || 'example.com') + ';')
+          lines.push(I + 'return 301 https://$host$request_uri;')
+          lines.push('}')
+          lines.push('')
+        }
         lines.push('server {')
-        lines.push(I + 'listen 80;')
-        lines.push(I + 'server_name ' + domain + ';')
-        lines.push(I + 'return 301 https://$host$request_uri;')
+        const listens = String(server.listens || '80').split('\n').map((value) => directiveArgs(value, 'listen')).filter(Boolean)
+        for (const listen of listens) lines.push(I + 'listen ' + listen + ';')
+        lines.push(I + 'server_name ' + (directiveArgs(server.serverName, 'server_name') || 'example.com') + ';')
+
+        if (server.sslCertificate) lines.push(I + 'ssl_certificate ' + directiveArgs(server.sslCertificate, 'ssl_certificate') + ';')
+        if (server.sslCertificateKey) lines.push(I + 'ssl_certificate_key ' + directiveArgs(server.sslCertificateKey, 'ssl_certificate_key') + ';')
+        if (server.clientMaxBodySize) lines.push(I + 'client_max_body_size ' + directiveArgs(server.clientMaxBodySize, 'client_max_body_size') + ';')
+        if (server.accessLog) lines.push(I + 'access_log ' + directiveArgs(server.accessLog, 'access_log') + ';')
+        if (server.errorLog) lines.push(I + 'error_log ' + directiveArgs(server.errorLog, 'error_log') + ';')
+        if (server.gzip) lines.push(I + 'gzip on;')
+
+        if (server.customDirectives?.trim()) {
+          lines.push('')
+          for (const directive of server.customDirectives.trim().split('\n')) {
+            if (directive.trim()) lines.push(I + directive.trim())
+          }
+        }
+
+        for (const block of server.locations || []) {
+          lines.push('')
+          lines.push(...generateBlockLines(block, I))
+        }
+
         lines.push('}')
         lines.push('')
       }
+      siteEditorContent.value = lines.join('\n').trimEnd() + '\n'
+      sourceSyncState.value = 'synced'
+      siteSourceParseError.value = ''
+      siteFormAvailable.value = true
+    }
 
-      lines.push('server {')
-      lines.push(useSsl ? I + 'listen 443 ssl;' : I + 'listen 80;')
-      lines.push(I + 'server_name ' + domain + ';')
-
-      if (useSsl && cert) {
-        lines.push('')
-        lines.push(I + 'ssl_certificate ' + cert.path + ';')
-        lines.push(I + 'ssl_certificate_key ' + (cert.keyPath || cert.path.replace(/\.(pem|crt|cer|cert)$/, '.key')) + ';')
-        lines.push(I + 'ssl_protocols TLSv1.2 TLSv1.3;')
-        lines.push(I + 'ssl_ciphers HIGH:!aNULL:!MD5;')
+    function onCertSelectionChange(index) {
+      if (index === null || index === undefined || index === '') {
+        newSiteCertIndex.value = -1
+        index = -1
       }
-
-      if (opts.clientMaxBodySize) lines.push(I + 'client_max_body_size ' + opts.clientMaxBodySize + ';')
-      if (opts.accessLog) lines.push(I + 'access_log ' + opts.accessLog + ';')
-      if (opts.errorLog) lines.push(I + 'error_log ' + opts.errorLog + ';')
-
-      if (opts.gzip) {
-        lines.push('')
-        lines.push(I + 'gzip on;')
-        lines.push(I + 'gzip_vary on;')
-        lines.push(I + 'gzip_min_length 1024;')
-        lines.push(I + 'gzip_proxied any;')
-        lines.push(I + 'gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript image/svg+xml;')
+      siteUsesSsl.value = Number(index) !== -1
+      if (Number(index) >= 0) {
+        parsedSslCertificate.value = ''
+        parsedSslCertificateKey.value = ''
       }
+      regenerateSiteConfig()
+    }
 
-      if (opts.customDirectives?.trim()) {
-        lines.push('')
-        for (const d of opts.customDirectives.trim().split('\n')) {
-          const t = d.trim()
-          if (t) lines.push(I + t)
+    function onServerCertSelectionChange(server, path) {
+      server.sslCertificate = path || ''
+      const cert = availableCerts.value.find((item) => item.path === path)
+      if (cert) server.sslCertificateKey = cert.keyPath || ''
+      if (!path) {
+        server.sslCertificateKey = ''
+        server.redirectHttps = false
+      } else {
+        const listens = String(server.listens || '80').split('\n').map((value) => value.trim()).filter(Boolean)
+        server.listens = listens.map((value) => {
+          const secure = value.replace(/(^|:)80(?=\s|$)/, (match, prefix) => prefix + '443')
+          return /(?:^|:)443(?:\s|$)/.test(secure) && !/\bssl\b/.test(secure) ? secure + ' ssl' : secure
+        }).join('\n')
+        if (!server.listens.split('\n').some((value) => /(?:^|:)443(?:\s|$)/.test(value) && /\bssl\b/.test(value))) {
+          server.listens += (server.listens ? '\n' : '') + '443 ssl'
         }
       }
-
-      lines.push('')
-
-      for (const blk of newSiteBlocks.value) {
-        lines.push(...generateBlockLines(blk, I))
-        lines.push('')
-      }
-
-      lines.push('}')
-      siteEditorContent.value = lines.join('\n') + '\n'
+      regenerateSiteConfig()
     }
 
     function autoMatchCert() {
@@ -1136,13 +1835,14 @@ ctx.exports = {
       )
       if (idx >= 0) {
         newSiteCertIndex.value = idx
-        regenerateSiteConfig()
+        siteUsesSsl.value = true
       }
     }
 
-    watch(newSiteDomain, () => {
+    function onSiteDomainInput() {
       if (siteEditorIsNew.value) autoMatchCert()
-    })
+      regenerateSiteConfig()
+    }
 
     async function saveSite() {
       let targetPath = ''
@@ -1359,7 +2059,11 @@ ctx.exports = {
           if (domain === 'README') continue
           const certPath = '/etc/letsencrypt/live/' + domain + '/fullchain.pem'
           const info = await parseCertInfo(certPath, "Let's Encrypt")
-          if (info) { result.push(info); seenPaths.add(certPath) }
+          if (info) {
+            info.keyPath = '/etc/letsencrypt/live/' + domain + '/privkey.pem'
+            result.push(info)
+            seenPaths.add(certPath)
+          }
         }
       }
 
@@ -1601,6 +2305,7 @@ ctx.exports = {
 
     onBeforeUnmount(() => {
       stopLogTimer()
+      clearTimeout(siteSourceParseTimer)
     })
 
     return {
@@ -1608,8 +2313,11 @@ ctx.exports = {
       activeTab, nginxConfPath, parsedIncludes, actionResult,
       installing, installLog, installStatus, installLogRef,
       siteEditorVisible, siteEditorName, siteEditorContent, siteEditorIsNew,
+      siteParseWarnings, siteParseSummary, siteFormAvailable,
+      sourceSyncState, siteSourceParseError, parsedSslCertificate,
       savingSite, newSiteFilename, newSiteDomain, newSiteCertIndex,
-      newSiteBlocks, newSiteServerOpts,
+      newSiteBlocks, newSiteServerOpts, siteServerBlocks,
+      configEditorMode, mainGlobalDirectives, mainConfigSections,
       logFiles, logType, selectedLog, logLines, logContent, loadingLog,
       logAutoRefresh, logRefreshInterval, logStickBottom, logViewRef,
       latestVersion, checkingUpdate, hasUpdate,
@@ -1626,7 +2334,9 @@ ctx.exports = {
       loadSitesAuto, loadSites, loadSitesFromDir, resetSiteDir, resetDefaultSiteDir,
       editSite, newSite, saveSite, doTestAndSave, removeSite, siteDir,
       addBlock, removeBlock, blockModeLabel, blockModeTag,
-      regenerateSiteConfig,
+      addServerBlock, removeServerBlock, addLocationBlock, removeLocationBlock,
+      addMainSection, removeMainSection, addMainChild, removeMainChild,
+      regenerateSiteConfig, onSiteSourceInput, onCertSelectionChange, onServerCertSelectionChange, onSiteDomainInput,
       onLogTypeChange, loadLog, toggleLogAutoRefresh, restartLogTimer,
       loadCerts, scanCertDir, showCertDetail, copyCertFile, downloadCertFile,
       normalizePath, openDirBrowser, browseTo, browseUp, browseInto, confirmDirSelect,

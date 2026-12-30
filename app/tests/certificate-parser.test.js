@@ -1,0 +1,21 @@
+const assert = require('assert');
+const tls = require('tls');
+const { X509Certificate } = require('crypto');
+const { parseCertificateContent, namePairs, MAX_CERTIFICATE_BYTES } = require('../services/certificate-parser');
+
+const pem = tls.rootCertificates[0];
+const single = parseCertificateContent(pem, 'root.pem');
+assert.equal(single.source, 'local');
+assert.equal(single.sourceName, 'root.pem');
+assert.equal(single.certificates.length, 1);
+assert(single.certificate.subject.length > 0);
+assert(single.certificate.fingerprint256);
+assert(single.certificate.pem.includes('BEGIN CERTIFICATE'));
+const chain = parseCertificateContent(`${pem}\n${pem}`, 'chain.pem');
+assert.equal(chain.certificates.length, 2);
+const der = new X509Certificate(pem).raw;
+assert.equal(parseCertificateContent(der, 'root.der').certificates[0].serialNumber, single.certificate.serialNumber);
+assert.deepEqual(namePairs('CN=example.com\nO=Example'), [{ key: 'CN', value: 'example.com' }, { key: 'O', value: 'Example' }]);
+assert.throws(() => parseCertificateContent('invalid'), /第 1 张证书解析失败/);
+assert.throws(() => parseCertificateContent(Buffer.alloc(MAX_CERTIFICATE_BYTES + 1)), /不能超过 10MB/);
+console.log('certificate parser tests passed');

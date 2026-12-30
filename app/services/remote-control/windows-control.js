@@ -122,6 +122,19 @@ async function pasteText(text) {
   }
 }
 
+async function executePowerCommand(mode, runner = execFileAsync) {
+  if (!['/s', '/r'].includes(mode)) throw new Error(`不支持的 Windows 电源参数: ${mode}`);
+  const action = mode === '/r' ? '重启' : '关机';
+  try {
+    await runner('shutdown.exe', [mode, '/f', '/t', '0'], { windowsHide: true });
+  } catch (error) {
+    const rawCode = error?.code ?? error?.exitCode;
+    const code = /^\d+$/.test(String(rawCode ?? '')) ? `（错误代码 ${rawCode}）` : '';
+    throw new Error(`Windows ${action}命令执行失败${code}，请检查当前用户是否具有系统电源操作权限`);
+  }
+  return { accepted: true, forced: true };
+}
+
 async function execute(command, args = {}) {
   if (process.platform !== 'win32') throw new Error('当前控制适配器仅支持 Windows');
   const mediaKeys = {
@@ -162,14 +175,12 @@ async function execute(command, args = {}) {
     return { accepted: true };
   }
   if (command === 'power.shutdown') {
-    await execFileAsync('shutdown.exe', ['/s', '/t', '0'], { windowsHide: true });
-    return { accepted: true };
+    return executePowerCommand('/s');
   }
   if (command === 'power.restart') {
-    await execFileAsync('shutdown.exe', ['/r', '/t', '0'], { windowsHide: true });
-    return { accepted: true };
+    return executePowerCommand('/r');
   }
   throw new Error(`不支持的控制命令: ${command}`);
 }
 
-module.exports = { getMediaState, getSystemState, captureScreen, execute, encodedPowerShellArgs };
+module.exports = { getMediaState, getSystemState, captureScreen, execute, executePowerCommand, encodedPowerShellArgs };

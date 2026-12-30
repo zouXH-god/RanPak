@@ -23,3 +23,12 @@ web/public/vendor/live2d-widget/covers/
 web/public/vendor/live2d-widget/default-models/
 web/public/vendor/live2d-widget/model-catalog.json
 web/public/vendor/live2d-widget/live2d-widget-model-*/
+
+# Local diagnostics, test output, and temporary login pages.
+/docs/diagnostics/
+/qq-login-qr.html
+/other/t1.md
+test-results/
+playwright-report/
+coverage/
+.nyc_output/

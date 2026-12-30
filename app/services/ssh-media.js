@@ -31,6 +31,43 @@ const IMAGE_MIME = {
 };
 const VIDEO_EXTENSIONS = new Set([...PLAYER_EXTENSIONS].filter((extension) => !AUDIO_EXTENSIONS.has(extension)));
 const THUMBNAIL_CACHE_LIMIT = 300;
+const REMOTE_CACHE_VERSION = "v1";
+const REMOTE_STATUS_TTL = 30 * 1000;
+const AUTO_BITRATES = { "360": 600, "480": 1000, "720": 2500, "1080": 5000 };
+const REMOTE_STATIC_BUILDS = {
+    x86_64: {
+        url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-08-13-11/ffmpeg-N-126475-g35b7df64a0-linux64-gpl.tar.xz",
+        sha256: "d15139bc3451d42ee022d4bc017307cbabd16957461dec43d8da900ff5687cf5",
+    },
+    aarch64: {
+        url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-08-13-11/ffmpeg-N-126475-g35b7df64a0-linuxarm64-gpl.tar.xz",
+        sha256: "0a8cf8010ad76baca8b79a6f59f5ca2b97316d4d43b584ba488d9ecc41da398f",
+    },
+};
+
+function shellQuote(value) {
+    return `'${String(value ?? "").replace(/'/g, `'\\''`)}'`;
+}
+
+function normalizeMediaPreferences(value = {}) {
+    const resolutions = new Set(["source", "1080", "720", "480", "360", "custom"]);
+    const bitrateModes = new Set(["source", "auto", "custom"]);
+    const hlsPlayers = new Set(["internal", "auto", "potplayer", "vlc", "mpv", "mpc-be", "mpc-hc"]);
+    return {
+        resolution: resolutions.has(String(value.resolution)) ? String(value.resolution) : "source",
+        customHeight: Math.max(144, Math.min(4320, Math.round(Number(value.customHeight) || 480))),
+        bitrateMode: bitrateModes.has(String(value.bitrateMode)) ? String(value.bitrateMode) : "source",
+        customBitrateKbps: Math.max(128, Math.min(50000, Math.round(Number(value.customBitrateKbps) || 1000))),
+        hlsPlayer: hlsPlayers.has(String(value.hlsPlayer)) ? String(value.hlsPlayer) : "internal",
+    };
+}
+
+function remoteCacheKey(payload = {}, variant = "") {
+    return crypto.createHash("sha256").update(JSON.stringify({
+        path: String(payload.remotePath || ""), size: Number(payload.size) || 0,
+        mtime: Number(payload.mtime) || 0, variant, pipeline: REMOTE_CACHE_VERSION,
+    })).digest("hex");
+}
 
 function existingFile(candidates) {
     return candidates.find((candidate) => candidate && fs.existsSync(candidate)) || "";
@@ -112,6 +149,22 @@ function playerCandidates() {
     return players;
 }
 
+async function launchExternalPlayer(url, requestedPlayer = "auto") {
+    if (process.platform !== "win32") return null;
+    const players = playerCandidates();
+    const player = requestedPlayer === "auto"
+        ? players[0]
+        : players.find((candidate) => candidate.id === requestedPlayer);
+    if (!player) return null;
+    const child = spawn(player.path, [url], { detached: true, windowsHide: true, stdio: "ignore" });
+    await new Promise((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.once("error", reject);
+    });
+    child.unref();
+    return { id: player.id, name: player.name };
+}
+
 function parseRange(value, size) {
     const match = /^bytes=(\d*)-(\d*)$/i.exec(String(value || ""));
     if (!match) return null;
@@ -171,6 +224,10 @@ class SshMediaService {
         this.imageCacheStreams = new Map();
         this.activeThumbnailJobs = new Map();
         this.cancelledThumbnailRequests = new Set();
+        this.remoteStatusCache = new Map();
+        this.hlsSessions = new Map();
+        this.hlsJobs = new Map();
+        this.hlsResults = new Map();
         this.imageCacheRoot = options.imageCacheRoot || path.join(os.tmpdir(), "ran-pak-sftp-image-cache", `${process.pid}-${crypto.randomBytes(8).toString("hex")}`);
     }
 
@@ -183,6 +240,140 @@ class SshMediaService {
         });
         const address = this.server.address();
         this.origin = `http://127.0.0.1:${address.port}`;
+    }
+
+    async remoteExec(profileId, command) {
+        return await this.getSshRuntime().execCommand(profileId, command);
+    }
+
+    async remoteExecStreamed(profileId, command, requestId = "", meta = {}) {
+        const stream = await this.getSshRuntime().openExecStream(profileId, command);
+        const cleanRequestId = String(requestId || "").trim();
+        const job = { stream, profileId, remote: true, ...meta };
+        if (cleanRequestId) this.activeThumbnailJobs.set(cleanRequestId, job);
+        return await new Promise((resolve, reject) => {
+            let stdout = "", stderr = "", settled = false;
+            const finish = (error, value) => {
+                if (settled) return;
+                settled = true;
+                if (cleanRequestId && this.activeThumbnailJobs.get(cleanRequestId) === job) this.activeThumbnailJobs.delete(cleanRequestId);
+                if (error) reject(error); else resolve(value);
+            };
+            stream.on("data", (chunk) => { stdout = (stdout + chunk.toString()).slice(-8192); });
+            stream.stderr?.on("data", (chunk) => { stderr = (stderr + chunk.toString()).slice(-8192); });
+            stream.once("error", (error) => finish(error));
+            stream.once("close", (code) => finish(null, { code: Number(code) || 0, stdout, stderr }));
+        });
+    }
+
+    async remoteMediaStatus(payload = {}, force = false) {
+        const profileId = String(payload.profileId || "").trim();
+        if (!profileId) throw new Error("SSH 连接不能为空");
+        const cached = this.remoteStatusCache.get(profileId);
+        if (!force && cached && cached.expiresAt > Date.now()) return cached.value;
+        const probe = await this.remoteExec(profileId, [
+            `printf 'home=%s\\n' "$HOME"`, `printf 'os=%s\\n' "$(uname -s 2>/dev/null)"`,
+            `printf 'arch=%s\\n' "$(uname -m 2>/dev/null)"`,
+            `printf 'distro=%s\\n' "$(. /etc/os-release 2>/dev/null; printf %s "$ID")"`,
+            `FF="$HOME/.ranpak/bin/ffmpeg"; [ -x "$FF" ] || FF="$(command -v ffmpeg 2>/dev/null)"; printf 'ffmpeg=%s\\n' "$FF"`,
+            `FP="$HOME/.ranpak/bin/ffprobe"; [ -x "$FP" ] || FP="$(command -v ffprobe 2>/dev/null)"; printf 'ffprobe=%s\\n' "$FP"`,
+            `printf 'manager=%s\\n' "$(for p in apt-get dnf yum apk pacman; do command -v "$p" >/dev/null 2>&1 && { printf %s "$p"; break; }; done)"`,
+            `printf 'privileged=%s\\n' "$(if [ "$(id -u)" = 0 ] || sudo -n true >/dev/null 2>&1; then printf yes; else printf no; fi)"`,
+        ].join("; "));
+        if (probe.code !== 0 && !probe.stdout) throw new Error(probe.stderr || "无法检测远端媒体能力");
+        const fields = Object.fromEntries(String(probe.stdout || "").split(/\r?\n/).map((line) => {
+            const index = line.indexOf("=");
+            return index > 0 ? [line.slice(0, index), line.slice(index + 1)] : null;
+        }).filter(Boolean));
+        const cacheRoot = path.posix.join(fields.home || "/tmp", ".ranpak/cache/media", REMOTE_CACHE_VERSION);
+        let version = "", encoders = "", ffmpegRunnable = false;
+        if (fields.ffmpeg) {
+            const details = await this.remoteExec(profileId, `${shellQuote(fields.ffmpeg)} -hide_banner -version 2>/dev/null | head -1; ${shellQuote(fields.ffmpeg)} -hide_banner -encoders 2>/dev/null`);
+            const lines = String(details.stdout || "").split(/\r?\n/);
+            version = lines.shift() || "";
+            encoders = lines.join("\n");
+            ffmpegRunnable = details.code === 0 && /^ffmpeg version\b/i.test(version);
+        }
+        const cache = await this.remoteCacheStats(profileId, cacheRoot).catch(() => ({ thumbnails: 0, images: 0, hls: 0, total: 0 }));
+        const value = {
+            profileId, os: fields.os || "unknown", distro: fields.distro || "", arch: fields.arch || "",
+            home: fields.home || "", cacheRoot, ffmpegPath: fields.ffmpeg || "", ffprobePath: fields.ffprobe || "",
+            available: ffmpegRunnable, version, h264: /\b(?:libx264|h264_[a-z0-9_]+)\b/i.test(encoders),
+            aac: /\baac\b/i.test(encoders), manager: fields.manager || "", privileged: fields.privileged === "yes",
+            installSupported: String(fields.os).toLowerCase() === "linux" && (Boolean(fields.manager) || Boolean(REMOTE_STATIC_BUILDS[fields.arch])), cache,
+            localPlayers: process.platform === "win32" ? playerCandidates().map(({ id, name }) => ({ id, name })) : [],
+        };
+        this.remoteStatusCache.set(profileId, { value, expiresAt: Date.now() + REMOTE_STATUS_TTL });
+        return value;
+    }
+
+    async remoteCacheStats(profileId, cacheRoot = "") {
+        if (!cacheRoot) cacheRoot = (await this.remoteMediaStatus({ profileId })).cacheRoot;
+        const command = ["thumbnails", "images", "hls"].map((name) =>
+            `n=$(du -sk ${shellQuote(path.posix.join(cacheRoot, name))} 2>/dev/null | awk '{print $1}'); printf '${name}=%s\\n' "${'$'}{n:-0}"`
+        ).join("; ");
+        const result = await this.remoteExec(profileId, command);
+        const values = Object.fromEntries(String(result.stdout || "").split(/\r?\n/).map((line) => line.split("=")).filter((pair) => pair.length === 2));
+        const stats = Object.fromEntries(["thumbnails", "images", "hls"].map((name) => [name, (Number(values[name]) || 0) * 1024]));
+        stats.total = stats.thumbnails + stats.images + stats.hls;
+        return stats;
+    }
+
+    async installRemoteFfmpeg(payload = {}) {
+        const profileId = String(payload.profileId || "").trim();
+        const status = await this.remoteMediaStatus({ profileId }, true);
+        if (status.available) return { ...status, installed: false, logs: ["远端 FFmpeg 已可用"] };
+        if (String(status.os).toLowerCase() !== "linux") throw new Error("自动安装目前仅支持 Linux");
+        const prefix = status.privileged ? (await this.remoteExec(profileId, "[ \"$(id -u)\" = 0 ] && printf root || printf sudo")).stdout.trim() === "root" ? "" : "sudo -n " : "";
+        let command = "", method = "";
+        if (status.manager && status.privileged) {
+            method = status.manager;
+            const commands = {
+                "apt-get": `${prefix}apt-get update && ${prefix}apt-get install -y ffmpeg`,
+                dnf: `${prefix}dnf install -y ffmpeg`, yum: `${prefix}yum install -y ffmpeg`,
+                apk: `${prefix}apk add --no-cache ffmpeg`, pacman: `${prefix}pacman -Sy --noconfirm ffmpeg`,
+            };
+            command = commands[status.manager];
+        } else {
+            const build = REMOTE_STATIC_BUILDS[status.arch];
+            if (!build) throw new Error(`不支持为 ${status.arch || "未知架构"} 安装用户目录版本`);
+            method = "user-static";
+            const archive = `$HOME/.ranpak/ffmpeg-${Date.now()}.tar.xz`;
+            command = `set -eu; mkdir -p "$HOME/.ranpak/bin"; chmod 700 "$HOME/.ranpak" "$HOME/.ranpak/bin"; ` +
+                `(command -v curl >/dev/null && curl -fL ${shellQuote(build.url)} -o "${archive}" || command -v wget >/dev/null && wget -O "${archive}" ${shellQuote(build.url)}); ` +
+                `printf '%s  %s\\n' ${shellQuote(build.sha256)} "${archive}" | sha256sum -c -; ` +
+                `tmp="$HOME/.ranpak/ffmpeg-unpack-$$"; mkdir -p "$tmp"; tar -xJf "${archive}" -C "$tmp"; ` +
+                `cp "$(find "$tmp" -type f -name ffmpeg | head -1)" "$HOME/.ranpak/bin/ffmpeg"; cp "$(find "$tmp" -type f -name ffprobe | head -1)" "$HOME/.ranpak/bin/ffprobe"; ` +
+                `chmod 700 "$HOME/.ranpak/bin/ffmpeg" "$HOME/.ranpak/bin/ffprobe"; rm -rf "$tmp" "${archive}"`;
+        }
+        const result = await this.remoteExecStreamed(profileId, command);
+        const logs = [result.stdout, result.stderr].filter(Boolean).join("\n").trim().split(/\r?\n/).slice(-120);
+        if (result.code !== 0) throw new Error(logs.join("\n") || `FFmpeg 安装失败（${result.code}）`);
+        this.remoteStatusCache.delete(profileId);
+        const installed = await this.remoteMediaStatus({ profileId }, true);
+        if (!installed.available) throw new Error("安装命令已完成，但仍未检测到 FFmpeg");
+        return { ...installed, installed: true, method, logs };
+    }
+
+    async clearRemoteMediaCache(payload = {}) {
+        const profileId = String(payload.profileId || "").trim();
+        const scope = ["thumbnails", "images", "hls", "all"].includes(payload.scope) ? payload.scope : "all";
+        const status = await this.remoteMediaStatus({ profileId });
+        for (const [key, job] of this.hlsJobs) {
+            if (job.profileId === profileId && (scope === "all" || scope === "hls")) this.stopHlsJob(key, "缓存已清理");
+        }
+        for (const [requestId, job] of this.activeThumbnailJobs) {
+            if (job.profileId === profileId && job.remote && (scope === "all" || scope === job.category)) this.cancelThumbnail(requestId);
+        }
+        if (scope === "all" || scope === "hls") {
+            for (const [token, session] of this.hlsSessions) if (session.profileId === profileId) this.hlsSessions.delete(token);
+        }
+        const targets = scope === "all" ? ["thumbnails", "images", "hls"] : [scope];
+        const quoted = targets.map((name) => shellQuote(path.posix.join(status.cacheRoot, name))).join(" ");
+        const result = await this.remoteExec(profileId, `rm -rf -- ${quoted}; mkdir -p ${targets.map((name) => shellQuote(path.posix.join(status.cacheRoot, name))).join(" ")}; chmod 700 ${shellQuote(status.cacheRoot)}`);
+        if (result.code !== 0) throw new Error(result.stderr || "清理远端媒体缓存失败");
+        this.remoteStatusCache.delete(profileId);
+        return { scope, cache: (await this.remoteMediaStatus({ profileId }, true)).cache };
     }
 
     async prepare(payload = {}) {
@@ -223,13 +414,13 @@ class SshMediaService {
                     token, sessionToken, profileId, remotePath, extension,
                     filename: String(item?.filename || path.posix.basename(remotePath)),
                     mime: MEDIA_MIME[extension] || "application/octet-stream",
-                    size,
+                    size, mtime: Number(item?.mtime) || 0,
                     audioOnly: AUDIO_EXTENSIONS.has(extension),
                     expiresAt,
                 };
                 this.entries.set(token, entry);
                 preparedItems.push({
-                    token, remotePath, filename: entry.filename, mime: entry.mime, size: entry.size, audioOnly: entry.audioOnly,
+                    token, remotePath, filename: entry.filename, mime: entry.mime, size: entry.size, mtime: entry.mtime, audioOnly: entry.audioOnly,
                     streamUrl: `${this.origin}/media/${token}`,
                     transcodeUrl: `${this.origin}/transcode/${token}`,
                 });
@@ -293,13 +484,69 @@ class SshMediaService {
         return result;
     }
 
+    preemptBackgroundHls(profileId) {
+        for (const [key, job] of this.hlsJobs) {
+            if (job.profileId === profileId && job.background) this.stopHlsJob(key, "已被前台媒体任务抢占");
+        }
+    }
+
+    async readRemoteBuffer(sftp, remotePath, maxSize = 2 * 1024 * 1024) {
+        const chunks = [];
+        let total = 0;
+        const stream = sftp.createReadStream(remotePath);
+        return await new Promise((resolve, reject) => {
+            stream.on("data", (chunk) => {
+                total += chunk.length;
+                if (total > maxSize) stream.destroy(new Error("远端缓存文件过大"));
+                else chunks.push(chunk);
+            });
+            stream.once("error", reject);
+            stream.once("end", () => resolve(Buffer.concat(chunks)));
+        });
+    }
+
+    async createRemoteThumbnail(payload, kind) {
+        const profileId = String(payload.profileId || "").trim();
+        const status = await this.remoteMediaStatus({ profileId });
+        if (!status.available) throw new Error("远端 FFmpeg 不可用");
+        this.preemptBackgroundHls(profileId);
+        const key = remoteCacheKey(payload, `${kind}-thumbnail-320x180-jpeg`);
+        const category = kind === "image" ? "images" : "thumbnails";
+        const targetDir = path.posix.join(status.cacheRoot, category);
+        const target = path.posix.join(targetDir, `${key}.jpg`);
+        const temporary = `${target}.tmp-${crypto.randomBytes(4).toString("hex")}`;
+        const sftp = await this.getSshRuntime().getSftp(profileId);
+        const cached = await this.remoteFileExists(sftp, target);
+        const videoFilter = kind === "video" ? "thumbnail=60," : "";
+        const command = `mkdir -p ${shellQuote(targetDir)}; chmod 700 ${shellQuote(status.cacheRoot)} ${shellQuote(targetDir)} 2>/dev/null || true; ` +
+            `if [ ! -s ${shellQuote(target)} ]; then ${shellQuote(status.ffmpegPath)} -hide_banner -loglevel error -nostdin -i ${shellQuote(payload.remotePath)} ` +
+            `-an -sn -dn -vf ${shellQuote(`${videoFilter}scale=320:180:force_original_aspect_ratio=decrease:force_divisible_by=2`)} ` +
+            `-frames:v 1 -q:v 5 -c:v mjpeg -f image2 ${shellQuote(temporary)} && mv -f ${shellQuote(temporary)} ${shellQuote(target)}; fi`;
+        const result = await this.remoteExecStreamed(profileId, command, payload.requestId, { category });
+        if (result.code !== 0) {
+            await this.remoteExec(profileId, `rm -f -- ${shellQuote(temporary)}`).catch(() => {});
+            throw new Error(result.stderr || "远端 FFmpeg 缩略图生成失败");
+        }
+        const buffer = await this.readRemoteBuffer(sftp, target);
+        this.remoteStatusCache.delete(profileId);
+        return { kind, dataUrl: `data:image/jpeg;base64,${buffer.toString("base64")}`, source: "remote-cache", cached };
+    }
+
     async thumbnail(payload = {}) {
         const profileId = String(payload.profileId || "").trim();
         const remotePath = String(payload.remotePath || "").trim();
         const kind = previewKind(remotePath);
-        if (!profileId || !remotePath || !kind) return { kind: "", dataUrl: "" };
-        if (kind === "image") return this.imageResource({ ...payload, variant: "thumbnail" });
         const requestId = String(payload.requestId || "").trim();
+        if (!profileId || !remotePath || !kind) return { kind: "", dataUrl: "" };
+        try {
+            return await this.createRemoteThumbnail(payload, kind);
+        } catch (error) {
+            if (requestId && this.cancelledThumbnailRequests.delete(requestId)) throw new Error("缩略图任务已取消");
+        }
+        if (kind === "image") {
+            const result = await this.imageResource({ ...payload, variant: "thumbnail" });
+            return { ...result, source: "local-fallback" };
+        }
         if (requestId && this.cancelledThumbnailRequests.delete(requestId)) throw new Error("缩略图任务已取消");
         const cacheKey = `${profileId}\0${remotePath}\0${Number(payload.size) || 0}\0${Number(payload.mtime) || 0}`;
         const cached = this.thumbnailCache.get(cacheKey);
@@ -307,7 +554,7 @@ class SshMediaService {
         const sftp = await this.getSshRuntime().getSftp(profileId);
         if (requestId && this.cancelledThumbnailRequests.delete(requestId)) throw new Error("缩略图任务已取消");
         const result = await this.createVideoThumbnail(sftp, remotePath, requestId, profileId);
-        return this.rememberThumbnail(cacheKey, { kind, dataUrl: `data:image/jpeg;base64,${result.toString("base64")}` });
+        return this.rememberThumbnail(cacheKey, { kind, dataUrl: `data:image/jpeg;base64,${result.toString("base64")}`, source: "local-fallback", cached: false });
     }
 
     imageCacheKey(profileId, remotePath, size = 0, mtime = 0) {
@@ -518,6 +765,12 @@ class SshMediaService {
         for (const [requestId, job] of [...this.activeThumbnailJobs]) {
             if (job.profileId === cleanId) this.cancelThumbnail(requestId);
         }
+        for (const [token, session] of [...this.hlsSessions]) {
+            if (session.profileId === cleanId) this.hlsSessions.delete(token);
+        }
+        for (const [key, job] of [...this.hlsJobs]) {
+            if (job.profileId === cleanId) this.stopHlsJob(key, "SSH 会话已关闭");
+        }
         await this.clearProfileImageCache(cleanId);
         return true;
     }
@@ -633,13 +886,148 @@ class SshMediaService {
         const job = this.activeThumbnailJobs.get(cleanRequestId);
         if (!job) return true;
         this.activeThumbnailJobs.delete(cleanRequestId);
+        if (job.stream) {
+            try { job.stream.signal?.("TERM"); } catch {}
+            try { job.stream.end?.(); } catch {}
+            return true;
+        }
         if (!job.source.destroyed) job.source.destroy(new Error("缩略图任务已取消"));
         if (!job.child.killed) job.child.kill();
         return true;
     }
 
+    stopHlsJob(key, reason = "HLS 任务已停止") {
+        const job = this.hlsJobs.get(String(key || ""));
+        if (!job) return false;
+        job.status = "stopped";
+        job.error = reason;
+        this.hlsResults.set(job.key, { status: "stopped", error: reason });
+        if (job.pidPath) this.remoteExec(job.profileId, `if [ -f ${shellQuote(job.pidPath)} ]; then kill -TERM "$(cat ${shellQuote(job.pidPath)})" 2>/dev/null || true; fi`).catch(() => {});
+        try { job.stream.signal?.("TERM"); } catch {}
+        try { job.stream.end?.(); } catch {}
+        this.hlsJobs.delete(job.key);
+        return true;
+    }
+
+    async remoteFileExists(sftp, remotePath) {
+        return await new Promise((resolve) => sftp.stat(remotePath, (error, attrs) => resolve(!error && Boolean(attrs))));
+    }
+
+    async startHls(payload = {}) {
+        const profileId = String(payload.profileId || "").trim();
+        const remotePath = String(payload.remotePath || "").trim();
+        if (!profileId || !remotePath) throw new Error("HLS 媒体路径不能为空");
+        const preferences = normalizeMediaPreferences(payload.preferences);
+        const status = await this.remoteMediaStatus({ profileId });
+        if (!status.available || !status.h264 || !status.aac) throw new Error("远端 FFmpeg 缺少 H.264/AAC 编码器");
+        await this.ensureServer();
+        this.preemptBackgroundHls(profileId);
+        const variant = `hls-${preferences.resolution}-${preferences.customHeight}-${preferences.bitrateMode}-${preferences.customBitrateKbps}`;
+        const key = remoteCacheKey(payload, variant);
+        this.hlsResults.delete(key);
+        const cacheDir = path.posix.join(status.cacheRoot, "hls", key);
+        const playlistPath = path.posix.join(cacheDir, "index.m3u8");
+        const completePath = path.posix.join(cacheDir, ".complete");
+        const sftp = await this.getSshRuntime().getSftp(profileId);
+        const cached = await this.remoteFileExists(sftp, completePath) && await this.remoteFileExists(sftp, playlistPath);
+        let job = this.hlsJobs.get(key);
+        if (job) job.background = false;
+        if (!cached && !job) {
+            const height = preferences.resolution === "custom" ? preferences.customHeight : Number(preferences.resolution);
+            let bitrate = preferences.customBitrateKbps;
+            if (preferences.bitrateMode === "auto") bitrate = AUTO_BITRATES[String(height || "")] || Math.max(400, Math.min(12000, Math.round((height || 720) * 3.5)));
+            if (preferences.bitrateMode === "source") {
+                bitrate = 0;
+                if (status.ffprobePath) {
+                    const probed = await this.remoteExec(profileId, `${shellQuote(status.ffprobePath)} -v error -select_streams v:0 -show_entries stream=bit_rate -of default=nw=1:nk=1 ${shellQuote(remotePath)}`);
+                    bitrate = Math.round((Number(String(probed.stdout || "").trim()) || 0) / 1000);
+                }
+                if (!bitrate) bitrate = AUTO_BITRATES[String(height || "1080")] || 5000;
+            }
+            const scaleFilter = height
+                ? `scale=-2:trunc(min(${height}\\,ih)/2)*2`
+                : "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+            const filter = ` -vf ${shellQuote(scaleFilter)}`;
+            const segmentPattern = "segment-%06d.m4s";
+            const pidPath = path.posix.join(cacheDir, ".pid");
+            const ffmpegCommand = `${shellQuote(status.ffmpegPath)} -hide_banner -loglevel error -nostdin -y -i ${shellQuote(remotePath)} ` +
+                `-map 0:v:0 -map 0:a:0?${filter} -c:v libx264 -preset veryfast -pix_fmt yuv420p -b:v ${bitrate}k -maxrate ${Math.round(bitrate * 1.12)}k -bufsize ${Math.round(bitrate * 2)}k ` +
+                `-force_key_frames ${shellQuote("expr:gte(t,n_forced*4)")} -c:a aac -b:a 96k -sn -f hls -hls_time 4 -hls_playlist_type event ` +
+                `-hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_flags independent_segments+temp_file ` +
+                `-hls_segment_filename ${shellQuote(segmentPattern)} index.m3u8`;
+            const command = `rm -rf -- ${shellQuote(cacheDir)}; mkdir -p ${shellQuote(cacheDir)}; chmod 700 ${shellQuote(cacheDir)}; cd ${shellQuote(cacheDir)} || exit 1; ` +
+                `(${ffmpegCommand}) & ranpak_pid=$!; printf '%s\\n' "$ranpak_pid" > ${shellQuote(pidPath)}; wait "$ranpak_pid"; ranpak_code=$?; ` +
+                `rm -f ${shellQuote(pidPath)}; [ "$ranpak_code" -eq 0 ] && touch ${shellQuote(completePath)}; exit "$ranpak_code"`;
+            const stream = await this.getSshRuntime().openExecStream(profileId, command);
+            job = { key, profileId, cacheDir, pidPath, stream, status: "generating", error: "", background: false, stderr: "" };
+            this.hlsJobs.set(key, job);
+            stream.stderr?.on("data", (chunk) => { job.stderr = (job.stderr + chunk.toString()).slice(-8192); });
+            stream.once("close", (code) => {
+                if (this.hlsJobs.get(key) !== job) return;
+                job.status = code === 0 ? "cached" : "failed";
+                job.error = code === 0 ? "" : (job.stderr.trim() || `FFmpeg exited with ${code}`);
+                this.hlsResults.set(key, { status: job.status, error: job.error });
+                this.hlsJobs.delete(key);
+                this.remoteStatusCache.delete(profileId);
+            });
+            stream.once("error", (error) => { job.status = "failed"; job.error = error.message; this.hlsResults.set(key, { status: "failed", error: job.error }); });
+        }
+        const deadline = Date.now() + 20_000;
+        while (!await this.remoteFileExists(sftp, playlistPath)) {
+            if (job?.status === "failed" || job?.status === "stopped") throw new Error(job.error || "HLS 生成失败");
+            if (Date.now() >= deadline) {
+                if (job) job.background = true;
+                throw new Error("等待首个 HLS 分片超时");
+            }
+            await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+        const token = crypto.randomBytes(24).toString("hex");
+        this.hlsSessions.set(token, { token, key, profileId, cacheDir, expiresAt: Date.now() + TOKEN_TTL });
+        const url = `${this.origin}/hls/${token}/index.m3u8`;
+        const requestedPlayer = preferences.hlsPlayer;
+        if (requestedPlayer !== "internal") {
+            try {
+                const player = await launchExternalPlayer(url, requestedPlayer);
+                if (player) return { mode: "external", player, token, key, url, cached, status: cached ? "cached" : "generating", source: "remote-cache" };
+                return { mode: "internal", externalError: requestedPlayer === "auto" ? "未检测到可用的外部播放器" : "未检测到指定的外部播放器", token, key, url, cached, status: cached ? "cached" : "generating", source: "remote-cache" };
+            } catch (error) {
+                return { mode: "internal", externalError: error?.message || "外部播放器启动失败", token, key, url, cached, status: cached ? "cached" : "generating", source: "remote-cache" };
+            }
+        }
+        return { mode: "internal", token, key, url, cached, status: cached ? "cached" : "generating", source: "remote-cache" };
+    }
+
+    hlsStatus(payload = {}) {
+        const session = this.hlsSessions.get(String(payload.token || ""));
+        if (!session) return { status: "closed" };
+        const job = this.hlsJobs.get(session.key);
+        const result = this.hlsResults.get(session.key);
+        return { status: job?.status || result?.status || "cached", error: job?.error || result?.error || "", background: Boolean(job?.background) };
+    }
+
+    async serveHlsAsset(req, res, session, asset) {
+        if (!/^(?:index\.m3u8|init\.mp4|segment-\d{6}\.m4s)$/.test(asset)) { res.writeHead(404).end(); return; }
+        const remotePath = path.posix.join(session.cacheDir, asset);
+        if (!remotePath.startsWith(`${session.cacheDir}/`)) { res.writeHead(403).end(); return; }
+        const sftp = await this.getSshRuntime().getSftp(session.profileId);
+        const attrs = await new Promise((resolve, reject) => sftp.stat(remotePath, (error, stat) => error ? reject(error) : resolve(stat)));
+        const type = asset.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : asset.endsWith(".mp4") ? "video/mp4" : "video/iso.segment";
+        res.writeHead(200, { "Content-Type": type, "Content-Length": attrs.size, "Cache-Control": asset === "index.m3u8" ? "no-store" : "public, max-age=31536000, immutable" });
+        if (req.method === "HEAD") { res.end(); return; }
+        const stream = sftp.createReadStream(remotePath);
+        stream.once("error", (error) => res.destroy(error));
+        stream.pipe(res);
+    }
+
     close(token) {
         const cleanToken = String(token || "");
+        const hlsSession = this.hlsSessions.get(cleanToken);
+        if (hlsSession) {
+            this.hlsSessions.delete(cleanToken);
+            const job = this.hlsJobs.get(hlsSession.key);
+            if (job && ![...this.hlsSessions.values()].some((session) => session.key === hlsSession.key)) job.background = true;
+            return true;
+        }
         const session = this.sessions.get(cleanToken);
         if (session) {
             for (const itemToken of session.itemTokens) this.entries.delete(itemToken);
@@ -654,6 +1042,7 @@ class SshMediaService {
         for (const [token, entry] of this.entries) if (entry.expiresAt < now) this.entries.delete(token);
         for (const [token, session] of this.sessions) if (session.expiresAt < now) this.sessions.delete(token);
         for (const [token, session] of this.imageSessions) if (session.expiresAt < now) this.closeImages(token);
+        for (const [token, session] of this.hlsSessions) if (session.expiresAt < now) this.close(token);
     }
 
     getEntry(req) {
@@ -680,6 +1069,15 @@ class SshMediaService {
         if (!["GET", "HEAD"].includes(req.method)) { res.writeHead(405, { Allow: "GET, HEAD" }).end(); return; }
         const requestUrl = new URL(req.url, this.origin);
         const pathname = requestUrl.pathname;
+        if (pathname.startsWith("/hls/")) {
+            const match = /^\/hls\/([a-f0-9]{48})\/([^/]+)$/.exec(pathname);
+            const session = match ? this.hlsSessions.get(match[1]) : null;
+            if (!session || session.expiresAt < Date.now()) { res.writeHead(404).end("HLS session not found"); return; }
+            session.expiresAt = Date.now() + TOKEN_TTL;
+            try { await this.serveHlsAsset(req, res, session, match[2]); }
+            catch (error) { if (!res.headersSent) res.writeHead(404); if (!res.writableEnded) res.end(error?.message || "HLS asset not found"); }
+            return;
+        }
         if (pathname.startsWith("/image/")) {
             const match = /^\/image\/([a-f0-9]{48})\/(\d+)$/.exec(pathname);
             const session = match ? this.imageSessions.get(match[1]) : null;
@@ -791,6 +1189,7 @@ class SshMediaService {
         this.sessions.clear();
         for (const token of this.imageSessions.keys()) this.closeImages(token);
         this.ffmpegChecks.clear();
+        this.remoteStatusCache.clear();
         this.thumbnailCache.clear();
         this.cancelledThumbnailRequests.clear();
         for (const requestId of [...this.activeThumbnailJobs.keys()]) this.cancelThumbnail(requestId);
@@ -799,6 +1198,9 @@ class SshMediaService {
         }
         this.imageCacheStreams.clear();
         this.imageCache.clear();
+        for (const key of [...this.hlsJobs.keys()]) this.stopHlsJob(key, "应用正在关闭");
+        this.hlsSessions.clear();
+        this.hlsResults.clear();
         fs.promises.rm(this.imageCacheRoot, { recursive: true, force: true }).catch(() => {});
         this.server?.close();
         this.server = null;
@@ -806,4 +1208,4 @@ class SshMediaService {
     }
 }
 
-module.exports = { SshMediaService, MEDIA_MIME, parseRange, playerCandidates, previewKind };
+module.exports = { SshMediaService, MEDIA_MIME, parseRange, playerCandidates, launchExternalPlayer, previewKind, shellQuote, normalizeMediaPreferences, remoteCacheKey };

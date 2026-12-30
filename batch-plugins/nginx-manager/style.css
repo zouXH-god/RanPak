@@ -1,0 +1,21 @@
+.nginx-batch { min-width: 0; color: var(--el-text-color-primary); }
+.nginx-batch .nginx-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin: 12px 0 20px; }
+.nginx-batch h3 { margin: 0; font-size: 19px; font-weight: 600; }
+.nginx-batch h4 { margin: 28px 0 12px; font-size: 16px; font-weight: 600; }
+.nginx-batch .nginx-heading p, .nginx-batch .nginx-note, .nginx-detail .nginx-note { margin: 6px 0 12px; color: var(--el-text-color-regular); font-size: 13px; line-height: 1.65; }
+.nginx-batch .el-table .nginx-note { margin: 3px 0 0; font-size: 12px; }
+.nginx-batch .nginx-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.nginx-batch .nginx-toolbar .el-button + .el-button { margin-left: 0; }
+.nginx-batch .nginx-search { display: grid; grid-template-columns: minmax(200px, 1fr) 230px; gap: 12px; margin: 20px 0 16px; }
+.nginx-batch .nginx-expanded { padding: 16px 24px; background: var(--el-fill-color-light); }
+.nginx-batch .nginx-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; }
+.nginx-batch .nginx-server-picker { width: min(100%, 460px); margin: 4px 0 20px; }
+.nginx-batch .nginx-wrap, .nginx-detail .nginx-wrap { overflow-wrap: anywhere; white-space: normal; }
+.nginx-batch .nginx-count { font-variant-numeric: tabular-nums; }
+.nginx-batch .nginx-error { color: var(--el-color-danger); }
+.nginx-batch .nginx-running { font-weight: 600; }
+.nginx-batch .el-pagination { margin-top: 16px; overflow: auto; }
+.nginx-batch .el-alert + .el-alert, .nginx-detail .el-alert { margin-top: 12px; }
+.nginx-detail .nginx-code textarea { font: 13px/1.7 Consolas, 'Cascadia Code', monospace; tab-size: 4; }
+.nginx-detail .nginx-code textarea[readonly] { background: var(--el-fill-color-light); }
+@media (max-width: 760px) { .nginx-batch .nginx-search, .nginx-batch .nginx-fields { grid-template-columns: minmax(0, 1fr); } .nginx-batch .nginx-expanded { padding: 12px; } }

@@ -1,6 +1,8 @@
 import { ref, reactive, shallowRef, markRaw } from 'vue'
 import * as Vue from 'vue'
 import * as ElementPlusIcons from '@element-plus/icons-vue'
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
 import { useRemoteConfig } from './useRemoteConfig'
 
 const pluginList = ref([])
@@ -31,6 +33,8 @@ function createPluginSandbox() {
     h: Vue.h,
     defineComponent: Vue.defineComponent,
     Icons: ElementPlusIcons,
+    Terminal,
+    FitAddon,
     useRemoteConfig,
   }
 }
@@ -64,6 +68,7 @@ function evaluatePluginCode(code, manifest) {
       'toRef', 'toRefs', 'shallowRef', 'triggerRef',
       'provide', 'inject', 'h', 'defineComponent',
       'Icons',
+      'Terminal', 'FitAddon',
       'useRemoteConfig',
       code,
     )
@@ -75,6 +80,7 @@ function evaluatePluginCode(code, manifest) {
       sandbox.toRef, sandbox.toRefs, sandbox.shallowRef, sandbox.triggerRef,
       sandbox.provide, sandbox.inject, sandbox.h, sandbox.defineComponent,
       sandbox.Icons,
+      sandbox.Terminal, sandbox.FitAddon,
       sandbox.useRemoteConfig,
     )
     return ctx.exports

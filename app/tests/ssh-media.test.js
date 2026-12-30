@@ -1,6 +1,6 @@
 const assert = require('assert');
 const { Readable } = require('stream');
-const { SshMediaService, parseRange, previewKind } = require('../services/ssh-media');
+const { SshMediaService, parseRange, previewKind, shellQuote, normalizeMediaPreferences, remoteCacheKey } = require('../services/ssh-media');
 
 assert.deepStrictEqual(parseRange('bytes=10-19', 100), { start: 10, end: 19 });
 assert.deepStrictEqual(parseRange('bytes=90-', 100), { start: 90, end: 99 });
@@ -10,9 +10,20 @@ assert.strictEqual(parseRange('invalid', 100), null);
 assert.strictEqual(previewKind('photo.JPG'), 'image');
 assert.strictEqual(previewKind('movie.mkv'), 'video');
 assert.strictEqual(previewKind('song.mp3'), '');
+assert.strictEqual(shellQuote("/tmp/a'b;rm -rf /"), "'/tmp/a'\\''b;rm -rf /'");
+assert.deepStrictEqual(normalizeMediaPreferences({ resolution: 'bad', customHeight: 99999, bitrateMode: 'custom', customBitrateKbps: 1 }), {
+    resolution: 'source', customHeight: 4320, bitrateMode: 'custom', customBitrateKbps: 128, hlsPlayer: 'internal',
+});
+assert.strictEqual(normalizeMediaPreferences({ hlsPlayer: 'potplayer' }).hlsPlayer, 'potplayer');
+assert.strictEqual(normalizeMediaPreferences({ hlsPlayer: 'powershell.exe' }).hlsPlayer, 'internal');
+assert.notStrictEqual(
+    remoteCacheKey({ remotePath: '/movie.mp4', size: 10, mtime: 1 }, 'hls-480'),
+    remoteCacheKey({ remotePath: '/movie.mp4', size: 10, mtime: 2 }, 'hls-480'),
+);
 
 const content = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz');
 const sftp = {
+    stat(_remotePath, callback) { callback(null, { size: content.length }); },
     createReadStream(_remotePath, options = {}) {
         const start = options.start || 0;
         const end = Number.isInteger(options.end) ? options.end : content.length - 1;
@@ -58,6 +69,17 @@ assert.strictEqual(service.activeThumbnailJobs.has('preview-cancel-test'), false
 
     const missing = await fetch(`${service.origin}/media/${'b'.repeat(48)}`);
     assert.strictEqual(missing.status, 404);
+
+    const hlsToken = 'c'.repeat(48);
+    service.hlsSessions.set(hlsToken, { token: hlsToken, key: 'safe-key', profileId: 'profile', cacheDir: '/home/test/.ranpak/cache/media/v1/hls/safe-key', expiresAt: Date.now() + 10000 });
+    const traversal = await fetch(`${service.origin}/hls/${hlsToken}/..%2Fsecret`);
+    assert.strictEqual(traversal.status, 404);
+    const hlsPlaylist = await fetch(`${service.origin}/hls/${hlsToken}/index.m3u8`);
+    assert.strictEqual(hlsPlaylist.status, 200);
+    assert.strictEqual(hlsPlaylist.headers.get('content-type'), 'application/vnd.apple.mpegurl');
+    assert.deepStrictEqual(Buffer.from(await hlsPlaylist.arrayBuffer()), content);
+    assert.deepStrictEqual(service.hlsStatus({ token: hlsToken }), { status: 'cached', error: '', background: false });
+    service.hlsSessions.delete(hlsToken);
 
     const rejectedMethod = await fetch(`${service.origin}/media/${token}`, { method: 'POST' });
     assert.strictEqual(rejectedMethod.status, 405);
@@ -178,5 +200,21 @@ assert.strictEqual(service.activeThumbnailJobs.has('preview-cancel-test'), false
     await imageService.clearProfileImageCache('profile');
     assert.strictEqual(require('fs').existsSync(original.localPath), false, '关闭 SSH 会话时应删除缓存原图');
     imageService.dispose();
+
+    const capabilityService = new SshMediaService({
+        getSshRuntime: () => ({
+            execCommand: async (_profileId, command) => {
+                if (command.includes('-encoders')) return { code: 0, stdout: 'ffmpeg version test\n V..... libx264 H.264\n A..... aac AAC\n', stderr: '' };
+                if (command.includes('du -sk')) return { code: 0, stdout: 'thumbnails=2\nimages=3\nhls=5\n', stderr: '' };
+                return { code: 0, stdout: 'home=/home/test\nos=Linux\narch=x86_64\ndistro=ubuntu\nffmpeg=/usr/bin/ffmpeg\nffprobe=/usr/bin/ffprobe\nmanager=apt-get\nprivileged=yes\n', stderr: '' };
+            },
+        }),
+    });
+    const capabilities = await capabilityService.remoteMediaStatus({ profileId: 'profile' }, true);
+    assert.strictEqual(capabilities.available, true);
+    assert.strictEqual(capabilities.h264, true);
+    assert.strictEqual(capabilities.aac, true);
+    assert.deepStrictEqual(capabilities.cache, { thumbnails: 2048, images: 3072, hls: 5120, total: 10240 });
+    capabilityService.dispose();
     console.log('ssh media tests passed');
 })().finally(() => service.dispose());

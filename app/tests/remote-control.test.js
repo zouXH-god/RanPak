@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 const localStore = require('../services/local-store');
-const { encodedPowerShellArgs, getMediaState } = require('../services/remote-control/windows-control');
+const { encodedPowerShellArgs, getMediaState, executePowerCommand } = require('../services/remote-control/windows-control');
 const controlAgent = require('../services/remote-control/control-agent');
 const { isPrivateIPv4 } = controlAgent;
 const { createBinaryFileFrame, parseBinaryFileFrame, binaryTransferProfile } = controlAgent;
@@ -29,6 +29,15 @@ assert.deepStrictEqual(parseBinaryFileFrame(framed), {
 assert(binaryTransferProfile(60 * 1024 * 1024).windowSize > binaryTransferProfile(3 * 1024 * 1024).windowSize);
 
 (async () => {
+  let powerInvocation;
+  const powerResult = await executePowerCommand('/s', async (...invocation) => { powerInvocation = invocation; });
+  assert.deepStrictEqual(powerInvocation, ['shutdown.exe', ['/s', '/f', '/t', '0'], { windowsHide: true }]);
+  assert.deepStrictEqual(powerResult, { accepted: true, forced: true });
+  await assert.rejects(
+    executePowerCommand('/r', async () => { const error = new Error('����'); error.code = 1271; throw error; }),
+    /Windows 重启命令执行失败（错误代码 1271）/,
+  );
+
   await controlAgent.ensureDirectServer();
   const sourceDeviceId = 'test-controller';
   const sessionId = 'test-session';
@@ -81,6 +90,17 @@ assert(binaryTransferProfile(60 * 1024 * 1024).windowSize > binaryTransferProfil
     direct.on('message', listener);
   });
   const transferId = 'direct-file-test';
+  const appsResult = waitForDirectMessage((message) => message.id === 'direct-apps-test');
+  direct.send(JSON.stringify({ version: 1, id: 'direct-apps-test', type: 'command.request', payload: { command: 'apps.list', args: { offset: 0 } } }));
+  const appsMessage = await appsResult;
+  assert.strictEqual(appsMessage.payload.ok, true);
+  assert(Array.isArray(appsMessage.payload.result.apps));
+  assert.strictEqual(appsMessage.payload.result.offset, 0);
+  const missingApp = waitForDirectMessage((message) => message.id === 'direct-app-missing');
+  direct.send(JSON.stringify({ version: 1, id: 'direct-app-missing', type: 'command.request', payload: { command: 'apps.launch', args: { id: 'C:\\arbitrary.exe' } } }));
+  const missingAppMessage = await missingApp;
+  assert.strictEqual(missingAppMessage.payload.ok, false);
+  assert.match(missingAppMessage.payload.error, /快捷应用不存在/);
   const accepted = waitForDirectMessage((message) => message.type === 'file.accept' && message.id === transferId);
   direct.send(JSON.stringify({ version: 1, id: transferId, type: 'file.offer', payload: { name: '../unsafe.txt', size: 5 } }));
   await accepted;

@@ -1,10 +1,12 @@
 <script setup>
 import Sidebar from './components/Sidebar.vue'
 import OpenPageRail from './components/OpenPageRail.vue'
+import MusicPlayer from './components/MusicPlayer.vue'
 import { Close, FullScreen, Minus } from '@element-plus/icons-vue'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useOpenPages } from './composables/useOpenPages'
+import { handleMusicPlayerFavorite, handleMusicPlayerPanel, handleMusicPlayerPlayed, handleMusicPlayerState, musicPlayer, musicPlayerFavoriteKeys } from './composables/useMusicPlayerBridge'
 
 const route = useRoute()
 const isOverlay = computed(() => route.meta?.overlay === true)
@@ -51,6 +53,9 @@ function closeWindow() {
       </main>
     </div>
   </div>
+  <div v-show="!isOverlay && route.name === 'onlineMusicDownload'" class="global-music-player">
+    <MusicPlayer ref="musicPlayer" :favorite-keys="musicPlayerFavoriteKeys" @state-change="handleMusicPlayerState" @toggle-favorite="handleMusicPlayerFavorite" @panel-request="handleMusicPlayerPanel" @played="handleMusicPlayerPlayed" />
+  </div>
 </template>
 
 <style scoped>
@@ -86,5 +91,13 @@ function closeWindow() {
 .window-control.close:hover {
   background: #ef4444;
   color: #fff;
+}
+
+.global-music-player {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 19.5rem;
+  z-index: 1900;
 }
 </style>

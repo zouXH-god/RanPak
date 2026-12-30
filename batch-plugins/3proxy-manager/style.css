@@ -1,0 +1,20 @@
+.proxy-batch { color: #263446; min-width: 0; }
+.proxy-batch .proxy-title, .proxy-batch .proxy-section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 8px 0 14px; }
+.proxy-batch h3 { font-size: 19px; font-weight: 600; margin: 0; }.proxy-batch h4 { font-size: 16px; font-weight: 600; margin-bottom: 14px; }
+.proxy-batch .proxy-title p, .proxy-batch .proxy-note { color: #596574; font-size: 13px; line-height: 1.7; margin: 8px 0 16px; }
+.proxy-batch .proxy-common { display: grid; grid-template-columns: minmax(200px, 2fr) minmax(120px, 1fr); gap: 16px; margin-top: 20px; }
+.proxy-batch .proxy-fields { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 10px 24px; }.proxy-batch .proxy-fields > * { min-width: 150px; flex: 1; }
+.proxy-batch .proxy-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 16px 0; }.proxy-batch .el-button + .el-button { margin-left: 0; }
+.proxy-batch .proxy-config-form { margin-top: 24px; }.proxy-batch .proxy-users { border-top: 1px solid #e5e8ed; padding-top: 16px; margin: 4px 0 24px; }
+.proxy-batch .proxy-user-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 60px; gap: 10px; margin: 10px 0; }
+.proxy-batch .proxy-code textarea, .proxy-batch .proxy-output { font-family: Consolas, 'Cascadia Code', monospace; font-size: 13px; line-height: 1.7; }
+.proxy-batch .proxy-results, .proxy-batch .proxy-execution { margin-top: 28px; padding-top: 20px; border-top: 1px solid #e5e8ed; }
+.proxy-batch .proxy-output { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 420px; background: #172331; color: #edf2f7; padding: 18px; border-radius: 8px; }
+.proxy-batch .proxy-execution summary { cursor: pointer; font-size: 14px; margin-bottom: 16px; }
+.proxy-batch .proxy-digest { overflow-wrap: anywhere; font-size: 12px; }
+@media (max-width: 760px) { .proxy-batch .proxy-common { grid-template-columns: 1fr; gap: 0; }.proxy-batch .proxy-user-row { grid-template-columns: minmax(0, 1fr); }.proxy-batch .proxy-user-row .el-button { justify-self: end; } }
+
+.proxy-batch .proxy-version-picker { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }.proxy-batch .proxy-version-picker .el-select { flex: 1; min-width: 180px; max-width: 360px; }
+.proxy-batch .proxy-service-actions { margin-top: 24px; padding-top: 8px; border-top: 1px solid #e5e8ed; }
+.proxy-batch .proxy-status-details { margin-bottom: 16px; overflow-wrap: anywhere; }
+.proxy-batch .proxy-results details > summary { cursor: pointer; font-size: 14px; margin: 16px 0; }

@@ -9,13 +9,9 @@
         <el-button :loading="refreshing" @click="refreshAll(true)">刷新</el-button>
       </header>
 
-      <div v-if="!status.loggedIn" class="rounded-lg border border-gray-200 bg-white p-8 text-center shadow-sm">
-        <el-icon class="text-4xl text-gray-300"><Connection /></el-icon>
-        <p class="mt-3 text-sm text-gray-500">请先在设置中配置并登录云端服务</p>
-        <el-button class="mt-4" type="primary" @click="goToSettings">前往设置</el-button>
-      </div>
+      <Settings mode="cloud" embedded @cloud-status-changed="handleCloudStatusChanged" />
 
-      <template v-else>
+      <template v-if="status.loggedIn">
         <section class="cloud-overview rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
           <div class="mb-5 flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -182,11 +178,10 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Clock, Connection, DataAnalysis, Upload, Warning } from '@element-plus/icons-vue'
+import { Clock, DataAnalysis, Upload, Warning } from '@element-plus/icons-vue'
+import Settings from './Settings.vue'
 
-const router = useRouter()
 const status = reactive({ loggedIn: false, username: '', role: '', lastSyncAt: 0 })
 const syncing = ref(false)
 const forcing = ref(false)
@@ -270,8 +265,9 @@ async function forceSync() {
   } finally { forcing.value = false }
 }
 
-function goToSettings() {
-  router.push({ path: '/settings', query: { section: 'cloud' } })
+async function handleCloudStatusChanged(nextStatus) {
+  Object.assign(status, nextStatus || {})
+  if (status.loggedIn) await refreshAll(false)
 }
 
 function showCreateDialog() {

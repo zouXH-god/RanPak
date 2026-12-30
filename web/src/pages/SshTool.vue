@@ -1,6 +1,7 @@
 <template>
   <div class="h-full min-h-0 overflow-auto bg-[#f8fafc] px-4 pb-4">
     <div class="mx-auto flex max-w-[1500px] flex-col gap-4">
+      <McpServiceManager v-model="sshMcpVisible" kind="ssh" :profiles="profiles" :folders="folders" :initial-profile="sshMcpProfileId" :initial-folder="sshMcpFolderId" :quick-create="sshMcpQuickCreate" />
       <header class="ssh-session-bar">
         <div class="flex flex-wrap items-center gap-2">
           <button
@@ -18,6 +19,9 @@
           </button>
           <el-button class="session-add" :icon="Plus" circle type="primary" @click="openConnectionDialog" />
           <div class="min-w-[120px] flex-1"></div>
+          <el-button plain @click="openSshMcp(activeConnectionId)">MCP 服务</el-button>
+          <el-button v-if="activeProfile" plain @click="copyConnectionShare">创建连接 MCP</el-button>
+          <el-button v-if="activeProfile" plain @click="stopConnectionShare">停止共享</el-button>
           <el-button :icon="Refresh" plain @click="refreshAll">刷新</el-button>
         </div>
       </header>
@@ -31,7 +35,13 @@
           <el-button :icon="Plus" type="primary" @click="openConnectionDialog">新增连接</el-button>
         </div>
         <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          <button v-for="profile in historyProfiles" :key="profile.id" class="history-card" @click="quickConnect(profile.id)">
+          <button
+            v-for="profile in historyProfiles"
+            :key="profile.id"
+            class="history-card"
+            @click="quickConnect(profile.id)"
+            @contextmenu.prevent="openConnectionContextMenu($event, profile)"
+          >
             <span class="profile-card-head">
               <span class="server-mark"></span>
               <span class="min-w-0">
@@ -294,6 +304,58 @@
                   </el-button-group>
                 </div>
               </div>
+              <section v-if="activeState.sftpViewMode === 'preview'" class="remote-media-info">
+                <div class="remote-media-info-head">
+                  <div>
+                    <strong>远端媒体加速</strong>
+                    <span v-if="remoteMedia.loading">正在检测 FFmpeg…</span>
+                    <span v-else-if="remoteMedia.status?.available">{{ remoteMedia.status.version || 'FFmpeg 可用' }}</span>
+                    <span v-else>未检测到远端 FFmpeg，将使用本地降级</span>
+                  </div>
+                  <div class="remote-media-info-actions">
+                    <el-button size="small" :loading="remoteMedia.loading" @click="refreshRemoteMediaStatus(true)">重新检测</el-button>
+                    <el-button v-if="!remoteMedia.status?.available && remoteMedia.status?.installSupported" size="small" type="primary" :loading="remoteMedia.installing" @click="installRemoteFfmpeg">自动安装</el-button>
+                  </div>
+                </div>
+                <div v-if="remoteMedia.installLogs.length" class="remote-media-install-log">{{ remoteMedia.installLogs.join('\n') }}</div>
+                <div class="remote-media-settings">
+                  <label>视频分辨率
+                    <el-select v-model="remoteMedia.preferences.resolution" size="small" @change="saveRemoteMediaPreferences">
+                      <el-option label="原画" value="source" /><el-option label="1080p" value="1080" /><el-option label="720p" value="720" />
+                      <el-option label="480p" value="480" /><el-option label="360p" value="360" /><el-option label="自定义" value="custom" />
+                    </el-select>
+                  </label>
+                  <label v-if="remoteMedia.preferences.resolution === 'custom'">高度
+                    <el-input-number v-model="remoteMedia.preferences.customHeight" size="small" :min="144" :max="4320" @change="saveRemoteMediaPreferences" />
+                  </label>
+                  <label>视频码率
+                    <el-select v-model="remoteMedia.preferences.bitrateMode" size="small" @change="saveRemoteMediaPreferences">
+                      <el-option label="原码率" value="source" /><el-option label="自动" value="auto" /><el-option label="自定义" value="custom" />
+                    </el-select>
+                  </label>
+                  <label v-if="remoteMedia.preferences.bitrateMode === 'custom'">kbps
+                    <el-input-number v-model="remoteMedia.preferences.customBitrateKbps" size="small" :min="128" :max="50000" @change="saveRemoteMediaPreferences" />
+                  </label>
+                  <label>HLS 播放器
+                    <el-select v-model="remoteMedia.preferences.hlsPlayer" size="small" @change="saveRemoteMediaPreferences">
+                      <el-option label="内置播放器" value="internal" />
+                      <el-option v-if="remoteMedia.status?.localPlayers?.length" label="自动（优先 PotPlayer）" value="auto" />
+                      <el-option v-for="player in remoteMedia.status?.localPlayers || []" :key="player.id" :label="player.name" :value="player.id" />
+                    </el-select>
+                  </label>
+                  <div class="remote-media-cache">
+                    <span>缓存 {{ formatBytes(remoteMedia.status?.cache?.total || 0) }}</span>
+                    <small>视频封面 {{ formatBytes(remoteMedia.status?.cache?.thumbnails || 0) }} · 图片 {{ formatBytes(remoteMedia.status?.cache?.images || 0) }} · HLS {{ formatBytes(remoteMedia.status?.cache?.hls || 0) }}</small>
+                    <el-dropdown trigger="click" @command="clearRemoteMediaCache">
+                      <el-button size="small" :loading="remoteMedia.clearing">清理缓存</el-button>
+                      <template #dropdown><el-dropdown-menu>
+                        <el-dropdown-item command="thumbnails">视频封面</el-dropdown-item><el-dropdown-item command="images">图片缩略图</el-dropdown-item>
+                        <el-dropdown-item command="hls">HLS 视频</el-dropdown-item><el-dropdown-item command="all" divided>全部缓存</el-dropdown-item>
+                      </el-dropdown-menu></template>
+                    </el-dropdown>
+                  </div>
+                </div>
+              </section>
               <el-table v-if="activeState.sftpViewMode !== 'preview'" :data="sortedRemoteFiles" border height="560" @row-contextmenu="openSftpRowMenu">
                 <el-table-column label="名称" min-width="260">
                   <template #default="{ row }">
@@ -673,7 +735,10 @@
                   </template>
                   <template v-else>
                     <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_130px]">
-                      <el-form-item label="远程监听 Host"><el-input v-model="activeState.tunnelForm.bindHost" /></el-form-item>
+                      <el-form-item label="远程监听 Host">
+                        <el-input v-model="activeState.tunnelForm.bindHost" />
+                        <div class="mt-1 text-xs leading-5 text-gray-500">外部设备访问请使用 0.0.0.0，并确保服务端 sshd 已启用 GatewayPorts。</div>
+                      </el-form-item>
                       <el-form-item label="远程端口"><el-input-number v-model="activeState.tunnelForm.bindPort" class="w-full" :min="1" :max="65535" controls-position="right" /></el-form-item>
                     </div>
                     <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_130px]">
@@ -754,7 +819,7 @@
                 :style="{ paddingLeft: `${10 + node.depth * 18}px` }"
                 draggable="true"
                 @click="onConfigNodeClick($event, node)"
-                @contextmenu.prevent.stop="openTreeContextMenu($event, node)"
+                @contextmenu.prevent.stop="openConfigNodeContextMenu($event, node)"
                 @dblclick.prevent="node.type === 'profile' && connectFromDialog(node.id)"
                 @dragstart="onTreeDragStart($event, node)"
                 @dragend="onTreeDragEnd"
@@ -823,28 +888,36 @@
             <el-form v-else class="ssh-edit-form" label-position="top">
               <div class="form-section">
                 <div class="form-section-title">基础信息</div>
-                <el-form-item label="名称"><el-input v-model="profileForm.name" placeholder="生产机 / 测试机" /></el-form-item>
-                <el-form-item label="所属文件夹">
-                  <el-select v-model="profileForm.folderId" clearable placeholder="全部连接">
-                    <el-option label="全部连接" value="" />
-                    <el-option
-                      v-for="folder in flattenedFolders"
-                      :key="folder.id"
-                      :label="`${'　'.repeat(folder.depth)}${folder.name}`"
-                      :value="folder.id"
-                    />
-                  </el-select>
-                </el-form-item>
-                <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_120px]">
+                <div class="profile-overview-grid">
+                  <el-form-item label="名称"><el-input v-model="profileForm.name" placeholder="生产机 / 测试机" /></el-form-item>
+                  <el-form-item label="所属文件夹">
+                    <el-select v-model="profileForm.folderId" clearable placeholder="全部连接">
+                      <el-option label="全部连接" value="" />
+                      <el-option
+                        v-for="folder in flattenedFolders"
+                        :key="folder.id"
+                        :label="`${'　'.repeat(folder.depth)}${folder.name}`"
+                        :value="folder.id"
+                      />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item label="Keepalive (ms)">
+                    <el-input-number v-model="profileForm.keepaliveInterval" class="w-full" :min="0" :max="120000" :step="1000" controls-position="right" />
+                  </el-form-item>
+                </div>
+                <div class="profile-endpoint-grid">
                   <el-form-item label="Host"><el-input v-model="profileForm.host" placeholder="127.0.0.1" /></el-form-item>
                   <el-form-item label="Port"><el-input-number v-model="profileForm.port" class="w-full" :min="1" :max="65535" controls-position="right" /></el-form-item>
+                  <el-form-item label="用户名"><el-input v-model="profileForm.username" placeholder="root" /></el-form-item>
                 </div>
-                <el-form-item label="用户名"><el-input v-model="profileForm.username" placeholder="root" /></el-form-item>
-                <el-form-item label="备注"><el-input v-model="profileForm.remark" type="textarea" :rows="2" placeholder="可选，域名会自动解析IP填入" /></el-form-item>
+                <el-form-item label="备注"><el-input v-model="profileForm.remark" placeholder="可选，域名会自动解析 IP 填入" /></el-form-item>
               </div>
               <div class="form-section">
                 <div class="form-section-title">认证方式</div>
-                <el-form-item label="密码"><el-input v-model="profileForm.password" show-password placeholder="留空则保留已保存密码" /></el-form-item>
+                <div class="profile-auth-grid">
+                  <el-form-item label="密码"><el-input v-model="profileForm.password" show-password placeholder="留空则保留已保存密码" /></el-form-item>
+                  <el-form-item label="私钥口令"><el-input v-model="profileForm.passphrase" show-password placeholder="留空则保留已保存口令" /></el-form-item>
+                </div>
                 <el-form-item label="私钥">
                   <div class="flex gap-2 w-full">
                     <el-select v-model="profileForm.privateKeyName" clearable placeholder="选择密钥" class="flex-1">
@@ -854,7 +927,6 @@
                     <el-button @click="privateKeyManageVisible = true">管理</el-button>
                   </div>
                 </el-form-item>
-                <el-form-item label="私钥口令"><el-input v-model="profileForm.passphrase" show-password placeholder="留空则保留已保存口令" /></el-form-item>
               </div>
               <div class="form-section">
                 <div class="form-section-title flex items-center justify-between">
@@ -870,25 +942,38 @@
                       <el-button size="small" text type="danger" @click="profileForm.jumpHosts.splice(hopIdx, 1)">移除</el-button>
                     </div>
                   </div>
-                  <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_100px]">
+                  <el-form-item label="配置方式">
+                    <el-radio-group v-model="hop.sourceMode">
+                      <el-radio-button value="manual">新增连接信息</el-radio-button>
+                      <el-radio-button value="existing">选择已有服务器</el-radio-button>
+                    </el-radio-group>
+                  </el-form-item>
+                  <template v-if="hop.sourceMode === 'existing'">
+                    <el-form-item label="已有服务器">
+                      <el-select v-model="hop.sourceProfileId" filterable clearable class="w-full" placeholder="搜索名称、地址或用户名" no-data-text="暂无其他服务器，请新增连接信息">
+                        <el-option v-if="hop.sourceProfileId && !profiles.some(p => p.id === hop.sourceProfileId)" :value="hop.sourceProfileId" label="关联服务器已删除，请重新选择" disabled />
+                        <el-option v-for="server in profiles.filter(p => p.id !== profileForm.id)" :key="server.id" :value="server.id" :label="`${server.name} · ${server.username}@${server.host}:${server.port || 22}`" />
+                      </el-select>
+                    </el-form-item>
+                    <p class="text-xs text-gray-500 mb-2">直接关联该服务器，每次连接使用其最新地址和认证信息；已建立的连接需重连后生效。不包含该服务器自身的跳板机。</p>
+                  </template>
+                  <template v-else>
+                  <div class="jump-host-endpoint-grid">
                     <el-form-item label="Host"><el-input v-model="hop.host" placeholder="跳板机地址" /></el-form-item>
                     <el-form-item label="Port"><el-input-number v-model="hop.port" class="w-full" :min="1" :max="65535" controls-position="right" /></el-form-item>
+                    <el-form-item label="用户名"><el-input v-model="hop.username" placeholder="root" /></el-form-item>
                   </div>
-                  <el-form-item label="用户名"><el-input v-model="hop.username" placeholder="root" /></el-form-item>
-                  <el-form-item label="密码"><el-input v-model="hop.password" show-password placeholder="留空则保留已保存密码" /></el-form-item>
-                  <el-form-item label="私钥">
-                    <el-select v-model="hop.privateKeyName" clearable placeholder="选择密钥" class="w-full">
-                      <el-option v-for="k in privateKeyList" :key="k.id" :label="k.name" :value="k.name" />
-                    </el-select>
-                  </el-form-item>
-                  <el-form-item label="私钥口令"><el-input v-model="hop.passphrase" show-password placeholder="留空则保留已保存口令" /></el-form-item>
+                  <div class="jump-host-auth-grid">
+                    <el-form-item label="密码"><el-input v-model="hop.password" show-password placeholder="留空则保留已保存密码" /></el-form-item>
+                    <el-form-item label="私钥">
+                      <el-select v-model="hop.privateKeyName" clearable placeholder="选择密钥" class="w-full">
+                        <el-option v-for="k in privateKeyList" :key="k.id" :label="k.name" :value="k.name" />
+                      </el-select>
+                    </el-form-item>
+                    <el-form-item label="私钥口令"><el-input v-model="hop.passphrase" show-password placeholder="留空则保留已保存口令" /></el-form-item>
+                  </div>
+                  </template>
                 </div>
-              </div>
-              <div class="form-section">
-                <div class="form-section-title">连接参数</div>
-                <el-form-item label="Keepalive 间隔(ms)">
-                  <el-input-number v-model="profileForm.keepaliveInterval" class="w-full" :min="0" :max="120000" :step="1000" controls-position="right" />
-                </el-form-item>
               </div>
               <div class="flex justify-end gap-2">
                 <el-button :icon="Plus" plain @click="newProfileDraft(null)">新建连接</el-button>
@@ -1107,6 +1192,11 @@
               @ended="playNextMedia"
               @error="handleMediaPlaybackError"
             />
+            <div v-else-if="mediaPlayback.external" class="sftp-media-external">
+              <el-icon><VideoPlay /></el-icon>
+              <strong>正在使用 {{ mediaPlayback.externalPlayer || '外部播放器' }}</strong>
+              <span>播放地址由 RanPak 本机回环服务提供；关闭此窗口会结束本次访问。</span>
+            </div>
             <video
               v-else
               :key="mediaPlayback.itemToken"
@@ -1125,7 +1215,7 @@
             </div>
             <div class="sftp-media-meta">
               <el-tag size="small" :type="mediaPlayback.transcoding ? 'warning' : 'success'">
-                {{ mediaPlayback.transcoding ? 'FFmpeg 实时转码' : 'Chromium 原生播放' }}
+                {{ mediaPlayback.hls ? '远端 HLS' : mediaPlayback.transcoding ? 'FFmpeg 实时转码' : 'Chromium 原生播放' }}
               </el-tag>
               <span v-if="mediaPlayback.message">{{ mediaPlayback.message }}</span>
             </div>
@@ -1361,10 +1451,13 @@
         @pointerdown.stop
       >
         <button @click="editContextConnection"><span><el-icon><Edit /></el-icon></span>编辑连接</button>
+        <button @click="openContextServerTransfer"><span><el-icon><SwitchButton /></el-icon></span>服务器文件互传</button>
+        <button @click="createContextConnectionMcp"><span><el-icon><Plus /></el-icon></span>创建 MCP 共享</button>
         <button @click="copyConnectionHost"><span>Host</span>复制服务器 Host</button>
         <button @click="openQuickDnsDialog"><span>DNS</span>快速新增解析</button>
         <button @click="copyConnectionPassword"><span>•••</span>复制密码</button>
         <button @click="copyConnectionIp"><span>IP</span>复制 IP</button>
+        <button @click="stopContextConnectionShare"><span><el-icon><Close /></el-icon></span>停止共享</button>
       </div>
 
       <div
@@ -1374,6 +1467,8 @@
         @pointerdown.stop
       >
         <button @click="editContextFolder">编辑文件夹</button>
+        <button @click="createContextFolderMcp">创建 MCP 共享</button>
+        <button @click="addFolderToContextFolder">创建文件夹</button>
         <button @click="addConnectionToContextFolder">添加连接</button>
         <button @click="connectContextFolder">全部连接</button>
         <button class="is-danger" @click="deleteContextFolder">删除文件夹</button>
@@ -1504,11 +1599,13 @@
 </template>
 
 <script setup>
+import McpServiceManager from '../components/McpServiceManager.vue'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { persistentStorage } from '../utils/sqliteStorage'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import Hls from 'hls.js'
 import '@xterm/xterm/css/xterm.css'
 import { ArrowLeft, ArrowRight, CaretRight, Close, CopyDocument, Delete, Document, DocumentAdd, Download, Edit, EditPen, Folder, FolderAdd, FolderOpened, Location, Monitor, Plus, Refresh, Search, Setting, SwitchButton, Top, Upload, VideoPlay } from '@element-plus/icons-vue'
 import { formatBytes } from '../utils/devTools'
@@ -1552,11 +1649,21 @@ function closeConnectionContextMenu() {
 
 function openConnectionContextMenu(event, profile) {
   const menuWidth = 210
-  const menuHeight = 220
+  const menuHeight = 310
+  closeConnectionContextMenu()
   connectionContext.profile = profile
   connectionContext.x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8))
   connectionContext.y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8))
   connectionContext.visible = true
+}
+
+function openConfigNodeContextMenu(event, node) {
+  if (node.type === 'folder') {
+    openTreeContextMenu(event, node)
+    return
+  }
+  const profile = profiles.value.find((item) => item.id === node.id)
+  if (profile) openConnectionContextMenu(event, profile)
 }
 
 async function copyText(text, successMessage) {
@@ -1579,10 +1686,20 @@ function editContextConnection() {
   if (profile) openConnectionDialog(profile)
 }
 
+async function openContextServerTransfer() {
+  const profile = takeContextProfile()
+  if (!profile) return
+  try {
+    const response = await callSsh('openServerTransfer', { profileId: profile.id })
+    if (!response?.ok) throw new Error(response?.error || '打开文件传输窗口失败')
+  } catch (error) { ElMessage.error(error.message) }
+}
+
 function openTreeContextMenu(event, node) {
   if (node.type !== 'folder') return
   const menuWidth = 180
-  const menuHeight = 158
+  const menuHeight = 236
+  closeConnectionContextMenu()
   treeContext.folderId = node.id
   treeContext.x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8))
   treeContext.y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8))
@@ -1603,6 +1720,11 @@ function editContextFolder() {
 function addConnectionToContextFolder() {
   const folderId = takeContextFolderId()
   if (folderId) newProfileDraft(folderId)
+}
+
+function addFolderToContextFolder() {
+  const folderId = takeContextFolderId()
+  if (folderId) newFolderDraft(folderId)
 }
 
 async function connectContextFolder() {
@@ -1823,6 +1945,10 @@ let remotePreviewReorderFrame = 0
 const activeRemotePreviewTasks = new Map()
 const remotePreviewDirectoryByProfile = new Map()
 const remotePreviewGenerationByProfile = new Map()
+const remoteMedia = reactive({
+  loading: false, installing: false, clearing: false, status: null, installLogs: [],
+  preferences: { resolution: 'source', customHeight: 480, bitrateMode: 'source', customBitrateKbps: 1000, hlsPlayer: 'internal' },
+})
 const fileOpeningPath = ref('')
 const remoteImportDialogVisible = ref(false)
 const remoteImporting = ref(false)
@@ -1867,7 +1993,9 @@ const dirDownloadLocalPath = ref('')
 const mediaPlayerVisible = ref(false)
 const mediaPreparingPath = ref('')
 const mediaElementRef = ref(null)
-const mediaPlayback = reactive({ token: '', itemToken: '', filename: '', url: '', streamUrl: '', transcodeUrl: '', mime: '', audioOnly: false, ffmpegAvailable: false, transcoding: false, message: '', items: [], currentIndex: 0, transcodeCapabilities: { audio: false, video: false }, closing: false })
+const mediaPlayback = reactive({ token: '', hlsToken: '', itemToken: '', filename: '', url: '', streamUrl: '', transcodeUrl: '', mime: '', audioOnly: false, ffmpegAvailable: false, transcoding: false, hls: false, external: false, externalPlayer: '', message: '', items: [], currentIndex: 0, transcodeCapabilities: { audio: false, video: false }, closing: false })
+let hlsPlayer = null
+let hlsStatusTimer = null
 const imagePreviewVisible = ref(false)
 const imagePreviewPreparingPath = ref('')
 const wallpaperSettingPath = ref('')
@@ -2045,6 +2173,7 @@ onBeforeUnmount(() => {
 })
 
 onActivated(async () => {
+  await checkAiConfig()
   if (sshPageDeactivated) {
     sshPageDeactivated = false
     await refreshAll()
@@ -2070,6 +2199,13 @@ watch([activeConnectionId, () => activeState.value.workTab, () => activeState.va
   else disposeTerminal()
 })
 
+watch(activeConnectionId, () => {
+  remoteMedia.status = null
+  remoteMedia.installLogs = []
+  applyActiveMediaPreferences()
+  if (activeState.value.sftpViewMode === 'preview') refreshRemoteMediaStatus()
+})
+
 watch([sftpSortField, sftpSortOrder], () => {
   if (activeState.value.sftpViewMode !== 'preview') return
   const profileId = activeConnectionId.value
@@ -2091,7 +2227,7 @@ function resetActiveBandwidth() {
 }
 
 function createJumpHost() {
-  return { host: '', port: 22, username: '', password: '', privateKeyName: '', privateKeyPath: '', passphrase: '' }
+  return { id: '', sourceMode: 'manual', sourceProfileId: '', host: '', port: 22, username: '', password: '', privateKeyName: '', privateKeyPath: '', passphrase: '' }
 }
 
 function defaultProfileForm() {
@@ -2150,7 +2286,7 @@ function defaultConnectionState() {
       localPort: 3307,
       remoteHost: '127.0.0.1',
       remotePort: 3306,
-      bindHost: '127.0.0.1',
+      bindHost: '0.0.0.0',
       bindPort: 18080,
     },
   }
@@ -2170,6 +2306,40 @@ async function callSsh(action, ...args) {
   const fn = window.electronAPI?.ssh?.[action]
   if (!fn) return { ok: false, error: 'SSH API 不可用，请在 Electron 中运行' }
   return await fn(...args)
+}
+
+const sshMcpVisible = ref(false)
+const sshMcpProfileId = ref('')
+const sshMcpFolderId = ref('')
+const sshMcpQuickCreate = ref(false)
+function openSshMcp(profileId = '', folderId = '', quickCreate = false) {
+  connectionDialogVisible.value = false
+  sshMcpProfileId.value = profileId
+  sshMcpFolderId.value = folderId
+  sshMcpQuickCreate.value = quickCreate
+  sshMcpVisible.value = true
+}
+function copyConnectionShare() { openSshMcp(activeConnectionId.value) }
+function createContextConnectionMcp() {
+  const profile = takeContextProfile()
+  if (profile) openSshMcp(profile.id, '', true)
+}
+function createContextFolderMcp() {
+  const folderId = takeContextFolderId()
+  if (folderId) openSshMcp('', folderId, true)
+}
+
+async function stopContextConnectionShare() {
+  const profile = takeContextProfile()
+  if (profile) await stopConnectionShare(profile.id)
+}
+
+async function stopConnectionShare(profileId) {
+  try {
+    const response = await callSsh('stopSharing', typeof profileId === 'string' ? profileId : activeConnectionId.value)
+    if (!response?.ok) throw new Error(response?.error || '停止共享失败')
+    ElMessage.success('当前连接的共享已停止')
+  } catch (error) { ElMessage.error(error.message) }
 }
 
 async function refreshAll() {
@@ -2220,6 +2390,9 @@ function applyProfileToForm(profile) {
     passphrase: '',
     keepaliveInterval: profile.keepaliveInterval || 15000,
     jumpHosts: (profile.jumpHosts || []).map((h) => ({
+      id: h.id || '',
+      sourceMode: h.sourceProfileId ? 'existing' : 'manual',
+      sourceProfileId: h.sourceProfileId || '',
       host: h.host || '',
       port: h.port || 22,
       username: h.username || '',
@@ -2842,6 +3015,17 @@ async function saveProfile() {
   if (!payload.name) { ElMessage.warning('请输入连接名称'); return null }
   if (!payload.host) { ElMessage.warning('请输入服务器 Host'); return null }
   if (!payload.username) { ElMessage.warning('请输入用户名'); return null }
+  for (const [index, hop] of payload.jumpHosts.entries()) {
+    if (hop.sourceMode === 'existing') {
+      if (!hop.sourceProfileId || hop.sourceProfileId === payload.id) {
+        ElMessage.warning(`请为跳板机 ${index + 1} 选择其他已有服务器`)
+        return null
+      }
+    } else if (!String(hop.host || '').trim() || !String(hop.username || '').trim()) {
+      ElMessage.warning(`请填写跳板机 ${index + 1} 的 Host 和用户名`)
+      return null
+    }
+  }
   saving.value = true
   try {
     const response = await callSsh('saveProfile', payload)
@@ -4026,8 +4210,71 @@ function setSftpViewMode(mode) {
   activeState.value.sftpViewMode = mode === 'preview' ? 'preview' : 'list'
   sftpViewMenu.visible = false
   if (activeState.value.sftpViewMode === 'preview') {
+    refreshRemoteMediaStatus()
     loadRemotePreviews(activeState.value.remoteFiles, activeState.value.remotePath, activeConnectionId.value)
   }
+}
+
+function applyActiveMediaPreferences() {
+  const value = activeProfile.value?.mediaPreferences || {}
+  Object.assign(remoteMedia.preferences, {
+    resolution: value.resolution || 'source', customHeight: Number(value.customHeight) || 480,
+    bitrateMode: value.bitrateMode || 'source', customBitrateKbps: Number(value.customBitrateKbps) || 1000,
+    hlsPlayer: value.hlsPlayer || 'internal',
+  })
+}
+
+async function refreshRemoteMediaStatus(force = false) {
+  const profileId = activeConnectionId.value
+  if (!profileId || remoteMedia.loading) return
+  applyActiveMediaPreferences()
+  remoteMedia.loading = true
+  try {
+    const response = await callSsh('remoteMediaStatus', { profileId, force })
+    if (activeConnectionId.value === profileId) remoteMedia.status = response?.ok ? response.data : { available: false, installSupported: false, error: response?.error }
+  } finally { remoteMedia.loading = false }
+}
+
+async function installRemoteFfmpeg() {
+  const profileId = activeConnectionId.value
+  remoteMedia.installing = true
+  remoteMedia.installLogs = []
+  try {
+    const response = await callSsh('installRemoteFfmpeg', { profileId })
+    if (!response?.ok) return ElMessage.error(response?.error || '远端 FFmpeg 安装失败')
+    remoteMedia.installLogs = response.data?.logs || []
+    remoteMedia.status = response.data
+    ElMessage.success('远端 FFmpeg 安装完成')
+    clearRemotePreviewCache(profileId)
+    loadRemotePreviews(activeState.value.remoteFiles, activeState.value.remotePath, profileId)
+  } finally { remoteMedia.installing = false }
+}
+
+async function saveRemoteMediaPreferences() {
+  const profileId = activeConnectionId.value
+  const preferences = { ...remoteMedia.preferences }
+  const response = await callSsh('saveRemoteMediaPreferences', { profileId, preferences })
+  if (!response?.ok) return ElMessage.error(response?.error || '媒体画质设置保存失败')
+  const profile = profiles.value.find((item) => item.id === profileId)
+  if (profile) profile.mediaPreferences = response.data
+}
+
+async function clearRemoteMediaCache(scope) {
+  const names = { thumbnails: '视频封面', images: '图片缩略图', hls: 'HLS 视频', all: '全部' }
+  const bytes = scope === 'all' ? remoteMedia.status?.cache?.total : remoteMedia.status?.cache?.[scope]
+  const confirmed = await ElMessageBox.confirm(`将清理当前服务器的${names[scope]}缓存，预计释放 ${formatBytes(bytes || 0)}。`, '清理远端缓存', { type: 'warning' }).catch(() => false)
+  if (!confirmed) return
+  remoteMedia.clearing = true
+  try {
+    const response = await callSsh('clearRemoteMediaCache', { profileId: activeConnectionId.value, scope })
+    if (!response?.ok) return ElMessage.error(response?.error || '缓存清理失败')
+    remoteMedia.status.cache = response.data.cache
+    if (scope === 'all' || scope === 'thumbnails' || scope === 'images') {
+      clearRemotePreviewCache(activeConnectionId.value)
+      loadRemotePreviews(activeState.value.remoteFiles, activeState.value.remotePath, activeConnectionId.value)
+    }
+    ElMessage.success('远端缓存已清理')
+  } finally { remoteMedia.clearing = false }
 }
 
 async function editMiniSftpPath() {
@@ -4622,11 +4869,7 @@ function remotePreviewConcurrencyLimit(nextTask) {
     .map((task) => Math.max(0, Number(task?.row?.size) || 0))
   const largestSize = Math.max(0, ...sizes)
   const mb = 1024 * 1024
-  if (largestSize <= 2 * mb) return 8
-  if (largestSize <= 10 * mb) return 7
-  if (largestSize <= 50 * mb) return 6
-  if (largestSize <= 200 * mb) return 5
-  if (largestSize <= 500 * mb) return 4
+  if (largestSize <= 500 * mb) return 3
   return 3
 }
 
@@ -4638,9 +4881,7 @@ function pumpRemotePreviewQueue() {
     const task = remotePreviewQueue.shift()
     remotePreviewWorkers += 1
     activeRemotePreviewTasks.set(task.requestId, task)
-    const resourceMethod = isImageFile(task.row.name)
-      ? window.electronAPI?.ssh?.imageResource
-      : window.electronAPI?.ssh?.mediaThumbnail
+    const resourceMethod = window.electronAPI?.ssh?.mediaThumbnail
     Promise.resolve(resourceMethod?.({
       profileId: task.profileId,
       remotePath: task.remotePath,
@@ -4660,6 +4901,7 @@ function pumpRemotePreviewQueue() {
       pendingRemotePreviews.delete(task.key)
       remotePreviewWorkers -= 1
       pumpRemotePreviewQueue()
+      if (remotePreviewWorkers === 0 && remotePreviewQueue.length === 0) refreshRemoteMediaStatus(true)
     })
   }
 }
@@ -4791,9 +5033,10 @@ async function playRemoteMedia(row, scope = 'main') {
         filename: item.name,
         remotePath: joinRemote(sftpScopePath(scope), item.name),
         size: item.size,
+        mtime: item.mtime,
       })),
       startIndex,
-      preferExternal: true,
+      preferExternal: remoteMedia.preferences.resolution === 'source' && remoteMedia.preferences.bitrateMode === 'source',
     })
     if (!response?.ok) return ElMessage.error(response?.error || '无法准备媒体播放')
     const data = response.data || {}
@@ -4818,12 +5061,23 @@ async function playRemoteMedia(row, scope = 'main') {
   }
 }
 
-function selectMediaQueueItem(index) {
+function destroyHlsPlayer() {
+  if (hlsStatusTimer) { clearInterval(hlsStatusTimer); hlsStatusTimer = null }
+  hlsPlayer?.destroy?.()
+  hlsPlayer = null
+}
+
+async function selectMediaQueueItem(index) {
   const nextIndex = Number(index)
   const item = mediaPlayback.items[nextIndex]
   if (!item) return
+  const previousHlsToken = mediaPlayback.hlsToken
+  mediaPlayback.hlsToken = ''
+  if (previousHlsToken) await window.electronAPI?.ssh?.closeMedia?.(previousHlsToken)
+  destroyHlsPlayer()
   mediaElementRef.value?.pause?.()
   const nativeSupported = chromiumCanPlay(item.mime, item.audioOnly)
+  const wantsHls = !item.audioOnly && (remoteMedia.preferences.resolution !== 'source' || remoteMedia.preferences.bitrateMode !== 'source' || !nativeSupported)
   const ffmpegAvailable = item.audioOnly
     ? mediaPlayback.transcodeCapabilities.audio
     : mediaPlayback.transcodeCapabilities.video
@@ -4836,14 +5090,79 @@ function selectMediaQueueItem(index) {
     mime: item.mime,
     audioOnly: Boolean(item.audioOnly),
     ffmpegAvailable: Boolean(ffmpegAvailable),
-    transcoding: !nativeSupported && Boolean(ffmpegAvailable),
-    url: nativeSupported ? item.streamUrl : ffmpegAvailable ? item.transcodeUrl : '',
-    message: nativeSupported
+    hls: wantsHls,
+    external: false,
+    externalPlayer: '',
+    transcoding: wantsHls || (!nativeSupported && Boolean(ffmpegAvailable)),
+    url: wantsHls ? '' : nativeSupported ? item.streamUrl : ffmpegAvailable ? item.transcodeUrl : '',
+    message: wantsHls ? '正在准备远端 HLS 分片…' : nativeSupported
       ? '支持拖动进度和分段读取'
       : ffmpegAvailable
         ? '原格式不受支持，已自动使用兼容格式播放'
         : 'Chromium 不支持该媒体格式，且 FFmpeg 转码不可用',
   })
+  if (wantsHls) {
+    const response = await callSsh('startHls', {
+      profileId: activeConnectionId.value, remotePath: item.remotePath, size: item.size, mtime: item.mtime,
+      preferences: { ...remoteMedia.preferences },
+    })
+    if (!response?.ok) {
+      mediaPlayback.hls = false
+      mediaPlayback.transcoding = !nativeSupported && Boolean(ffmpegAvailable)
+      mediaPlayback.message = `${response?.error || '远端 HLS 生成失败'}${ffmpegAvailable && !nativeSupported ? '，已切换本地实时转码' : ''}`
+      mediaPlayback.url = nativeSupported ? item.streamUrl : ffmpegAvailable ? item.transcodeUrl : ''
+      nextTick(() => mediaElementRef.value?.play?.().catch(() => {}))
+      return
+    }
+    if (mediaPlayback.itemToken !== item.token || mediaPlayback.closing) {
+      await window.electronAPI?.ssh?.closeMedia?.(response.data.token)
+      return
+    }
+    mediaPlayback.hlsToken = response.data.token
+    if (response.data.mode === 'external') {
+      mediaPlayback.external = true
+      mediaPlayback.externalPlayer = response.data.player?.name || '外部播放器'
+      mediaPlayback.url = ''
+      mediaPlayback.message = response.data.cached ? '正在使用远端缓存播放' : '外部播放器已启动，远端 HLS 继续生成中'
+      ElMessage.success(`已使用 ${mediaPlayback.externalPlayer} 打开 HLS 视频`)
+      hlsStatusTimer = window.setInterval(async () => {
+        const result = await callSsh('hlsStatus', { token: mediaPlayback.hlsToken })
+        if (result?.ok && result.data?.status === 'cached') {
+          mediaPlayback.message = '远端 HLS 已缓存完成'
+          clearInterval(hlsStatusTimer); hlsStatusTimer = null
+          refreshRemoteMediaStatus(true)
+        } else if (result?.ok && result.data?.status === 'failed') mediaPlayback.message = result.data.error || 'HLS 生成失败'
+      }, 2000)
+      return
+    }
+    mediaPlayback.url = Hls.isSupported() ? '' : response.data.url
+    mediaPlayback.message = response.data.externalError
+      ? `外部播放器启动失败，已切换内置播放器：${response.data.externalError}`
+      : response.data.cached ? '正在播放远端缓存' : '远端 HLS 生成中'
+    await nextTick()
+    const element = mediaElementRef.value
+    if (element && Hls.isSupported()) {
+      hlsPlayer = new Hls({ enableWorker: true, backBufferLength: 30 })
+      hlsPlayer.loadSource(response.data.url)
+      hlsPlayer.attachMedia(element)
+      hlsPlayer.on(Hls.Events.MANIFEST_PARSED, () => element.play?.().catch(() => {}))
+      hlsPlayer.on(Hls.Events.ERROR, (_event, data) => {
+        if (data?.fatal) mediaPlayback.message = `HLS 播放失败：${data.details || '未知错误'}`
+      })
+    } else if (element) {
+      element.src = response.data.url
+      element.play?.().catch(() => {})
+    }
+    hlsStatusTimer = window.setInterval(async () => {
+      const result = await callSsh('hlsStatus', { token: mediaPlayback.hlsToken })
+      if (result?.ok && result.data?.status === 'cached') {
+        mediaPlayback.message = '已缓存到远端'
+        clearInterval(hlsStatusTimer); hlsStatusTimer = null
+        refreshRemoteMediaStatus(true)
+      } else if (result?.ok && result.data?.status === 'failed') mediaPlayback.message = result.data.error || 'HLS 生成失败'
+    }, 2000)
+    return
+  }
   nextTick(() => mediaElementRef.value?.play?.().catch(() => {}))
 }
 
@@ -4877,13 +5196,17 @@ function handleMediaPlaybackError() {
 
 async function closeMediaPlayback() {
   const token = mediaPlayback.token
+  const hlsToken = mediaPlayback.hlsToken
+  destroyHlsPlayer()
   mediaPlayback.closing = true
   mediaElementRef.value?.pause?.()
   mediaPlayback.url = ''
   mediaPlayback.token = ''
+  mediaPlayback.hlsToken = ''
   mediaPlayback.items = []
   mediaPlayback.currentIndex = 0
   if (token) await window.electronAPI?.ssh?.closeMedia?.(token)
+  if (hlsToken) await window.electronAPI?.ssh?.closeMedia?.(hlsToken)
 }
 
 function getArchiveType(name) {
@@ -5859,16 +6182,16 @@ function formatConnectionTime(value) {
 .extract-dir-item:hover { background: #f0f7ff; }
 .ssh-edit-form {
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
 .form-section {
   border: 1px solid rgba(226,232,240,.9);
   border-radius: 16px;
   background: linear-gradient(135deg, #ffffff, #f8fafc);
-  padding: 14px 14px 2px;
+  padding: 12px 12px 1px;
 }
 .form-section-title {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   color: #0f172a;
   font-size: 13px;
   font-weight: 700;
@@ -5876,12 +6199,39 @@ function formatConnectionTime(value) {
 .jump-host-item {
   border: 1px dashed rgba(148, 163, 184, .5);
   border-radius: 10px;
-  padding: 10px 12px 2px;
-  margin-bottom: 12px;
+  padding: 8px 10px 0;
+  margin-bottom: 10px;
   background: rgba(241, 245, 249, .5);
 }
 .jump-host-item + .jump-host-item {
   margin-top: 0;
+}
+.profile-overview-grid,
+.profile-endpoint-grid,
+.profile-auth-grid,
+.jump-host-endpoint-grid,
+.jump-host-auth-grid {
+  display: grid;
+  gap: 10px;
+}
+.profile-overview-grid { grid-template-columns: minmax(150px, 1.15fr) minmax(140px, .9fr) 150px; }
+.profile-endpoint-grid { grid-template-columns: minmax(180px, 1.4fr) 105px minmax(130px, .8fr); }
+.profile-auth-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.jump-host-endpoint-grid { grid-template-columns: minmax(170px, 1.35fr) 100px minmax(120px, .8fr); }
+.jump-host-auth-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ssh-edit-form :deep(.el-form-item) { margin-bottom: 10px; }
+@media (max-width: 980px) {
+  .profile-overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-overview-grid > :last-child { grid-column: span 2; max-width: 180px; }
+  .jump-host-auth-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .profile-overview-grid,
+  .profile-endpoint-grid,
+  .profile-auth-grid,
+  .jump-host-endpoint-grid,
+  .jump-host-auth-grid { grid-template-columns: 1fr; }
+  .profile-overview-grid > :last-child { grid-column: auto; max-width: none; }
 }
 .remote-import-manager {
   display: grid;
@@ -6101,6 +6451,22 @@ function formatConnectionTime(value) {
 .transfer-actions { display: inline-flex; align-items: center; flex-shrink: 0; }
 .transfer-actions :deep(.el-button) { margin-left: 2px; padding: 3px 5px; }
 .sftp-view-menu button.is-active { background: #dbeafe; color: #1d4ed8; font-weight: 700; }
+.remote-media-info { margin-bottom: 12px; border: 1px solid #dbeafe; border-radius: 12px; background: linear-gradient(135deg,#f8fbff,#eff6ff); padding: 12px 14px; }
+.remote-media-info-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.remote-media-info-head > div:first-child { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.remote-media-info-head strong { color: #1e3a8a; font-size: 13px; }
+.remote-media-info-head span { overflow: hidden; color: #64748b; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.remote-media-info-actions { display: flex; flex: 0 0 auto; gap: 6px; }
+.remote-media-install-log { max-height: 88px; overflow: auto; margin-top: 8px; border-radius: 7px; background: #0f172a; padding: 7px 9px; color: #cbd5e1; font: 10px/1.5 Consolas,monospace; white-space: pre-wrap; }
+.remote-media-settings { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-top: 10px; }
+.remote-media-settings label { display: flex; flex-direction: column; gap: 4px; color: #64748b; font-size: 11px; }
+.remote-media-settings label :deep(.el-select) { width: 112px; }
+.remote-media-cache { display: grid; grid-template-columns: auto auto; align-items: center; gap: 2px 10px; margin-left: auto; color: #334155; font-size: 12px; }
+.remote-media-cache small { grid-column: 1; color: #94a3b8; font-size: 10px; }
+.remote-media-cache .el-dropdown { grid-column: 2; grid-row: 1 / span 2; }
+.sftp-media-external { min-height: 360px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; border-radius: 8px; background: #0f172a; color: #e2e8f0; text-align: center; }
+.sftp-media-external .el-icon { font-size: 52px; color: #60a5fa; }
+.sftp-media-external span { max-width: 520px; color: #94a3b8; font-size: 12px; }
 .sftp-preview-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));

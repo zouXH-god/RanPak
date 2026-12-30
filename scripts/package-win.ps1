@@ -99,6 +99,19 @@ if (Test-Path $pluginsDir) {
     Copy-Item -LiteralPath $pluginsDir -Destination $bundledPlugins -Recurse
 }
 
+Write-Host "==> Copying bundled batch plugins"
+$batchPluginsDir = Join-Path $root "batch-plugins"
+$bundledBatchPlugins = [System.IO.Path]::GetFullPath((Join-Path $appDir "bundled-batch-plugins"))
+if ($bundledBatchPlugins -ne [System.IO.Path]::GetFullPath((Join-Path $root "app/bundled-batch-plugins"))) {
+    throw "Invalid bundled batch plugin destination"
+}
+if (Test-Path -LiteralPath $bundledBatchPlugins) {
+    Remove-Item -LiteralPath $bundledBatchPlugins -Recurse -Force
+}
+if (Test-Path -LiteralPath $batchPluginsDir) {
+    Copy-Item -LiteralPath $batchPluginsDir -Destination $bundledBatchPlugins -Recurse
+}
+
 Write-Host "==> Building cloud server for Linux and Windows"
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
     throw "Go was not found in PATH. Go 1.22 or newer is required to build the cloud server."

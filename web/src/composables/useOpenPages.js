@@ -1,5 +1,5 @@
 import { computed, reactive } from 'vue'
-import { featureGroups, featureKey, routePath } from '../data/features'
+import { featureGroups, featureKey, routePath } from '../data/features.js'
 
 const fallbackPages = {
   '/home': { label: '首页', icon: 'House' },
@@ -15,6 +15,7 @@ const state = reactive({
 })
 
 function normalizedRouteKey(route) {
+  if (route?.meta?.pageKey) return String(route.meta.pageKey)
   return String(route?.fullPath || route?.path || '').replace(/#.*$/, '')
 }
 
@@ -36,9 +37,14 @@ function openPage(route) {
   if (!route?.name || route.meta?.overlay) return
   const page = pageMeta(route)
   if (!page.key) return
-  const index = state.pages.findIndex((item) => item.key === page.key)
+  const matches = (item) => item.key === page.key || (route.meta?.pageKey && item.routeName === page.routeName)
+  const index = state.pages.findIndex(matches)
   if (index >= 0) state.pages[index] = page
   else state.pages.push(page)
+  // Collapse earlier query-specific entries too, retaining the original position.
+  if (route.meta?.pageKey && index >= 0) {
+    state.pages = state.pages.filter((item, position) => position === index || !matches(item))
+  }
 }
 
 function closePage(key) {

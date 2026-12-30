@@ -9,14 +9,34 @@ class CloudflareDnsProvider {
     constructor(config) {
         this.type = "cloudflare";
         this.baseUrl = String(config.base_url || "https://api.cloudflare.com/client/v4").replace(/\/+$/, "");
+        const authMode = String(config.auth_mode || "api_token").trim().toLowerCase();
+        this.authMode = ["global", "global_api_key", "api_key"].includes(authMode)
+            ? "global_api_key"
+            : "api_token";
         this.token = config.access_key_secret || config.access_key_id;
+        this.email = config.access_key_id;
+        this.apiKey = config.access_key_secret;
+    }
+
+    authHeaders() {
+        if (this.authMode === "global_api_key") {
+            if (!this.email || !this.apiKey) {
+                throw new Error("Cloudflare Global API Key 模式需要邮箱和 Global API Key");
+            }
+            return {
+                "X-Auth-Email": this.email,
+                "X-Auth-Key": this.apiKey,
+            };
+        }
+        if (!this.token) throw new Error("Cloudflare API Token 不能为空");
+        return { Authorization: `Bearer ${this.token}` };
     }
 
     async request(path, options = {}) {
         const response = await fetch(`${this.baseUrl}${path}`, {
             ...options,
             headers: {
-                Authorization: `Bearer ${this.token}`,
+                ...this.authHeaders(),
                 "Content-Type": "application/json",
                 ...(options.headers || {}),
             },

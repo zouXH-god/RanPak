@@ -12,6 +12,8 @@ const files = require("./files");
 const { compressFiles, extractArchive } = require("./files/compress");
 const image = require("./image");
 const video = require("./video");
+const networkDownload = require("./network-download");
+const musicDownload = require("./music-download");
 const toolsConfig = require("./tools-config");
 
 const upload = multer({
@@ -81,6 +83,11 @@ function createApiApp() {
         }));
     }));
 
+    app.get("/api/music-download/play/:ticket", async (req, res) => {
+        try { await musicDownload.pipePlayback(req.params.ticket, req.headers.range, req, res); }
+        catch (error) { if (!res.headersSent) sendError(res, error.message || "播放失败", error.statusCode || 502); else res.destroy(error); }
+    });
+
     app.use(authMiddleware);
 
     app.get("/api/auth/token", (_req, res) => sendSuccess(res, API_TOKEN));
@@ -103,6 +110,148 @@ function createApiApp() {
 
     app.post("/api/tools/ffmpeg/test", asyncRoute(async (req, res) => {
         sendSuccess(res, await video.getCapabilities(req.body || {}));
+    }));
+
+    app.get("/api/network-download/status", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await networkDownload.getStatus(true));
+    }));
+
+    app.post("/api/network-download/check-update", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await networkDownload.checkUpdate(true));
+    }));
+
+    app.post("/api/network-download/install", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await networkDownload.install());
+    }));
+
+    app.post("/api/network-download/analyze", asyncRoute(async (req, res) => {
+        sendSuccess(res, await networkDownload.analyze(req.body || {}));
+    }));
+
+    app.post("/api/network-download/jobs", asyncRoute(async (req, res) => {
+        sendSuccess(res, networkDownload.createJobs(req.body || {}));
+    }));
+
+    app.get("/api/network-download/jobs", asyncRoute(async (_req, res) => {
+        sendSuccess(res, networkDownload.listJobs());
+    }));
+
+    app.post("/api/network-download/jobs/:id/cancel", asyncRoute(async (req, res) => {
+        sendSuccess(res, networkDownload.cancelJob(req.params.id));
+    }));
+
+    app.post("/api/network-download/jobs/:id/retry", asyncRoute(async (req, res) => {
+        sendSuccess(res, networkDownload.retryJob(req.params.id));
+    }));
+
+    app.get("/api/music-download/status", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.getStatus(true));
+    }));
+
+    app.post("/api/music-download/check-update", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.checkUpdate(true));
+    }));
+
+    app.post("/api/music-download/install", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.install());
+    }));
+
+    app.post("/api/music-download/start", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.start());
+    }));
+
+    app.post("/api/music-download/stop", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.stop());
+    }));
+
+    app.post("/api/music-download/search", asyncRoute(async (req, res) => {
+        sendSuccess(res, await musicDownload.search(req.body || {}));
+    }));
+
+    app.post("/api/music-download/playlist", asyncRoute(async (req, res) => {
+        sendSuccess(res, await musicDownload.playlist(req.body || {}));
+    }));
+
+    app.post("/api/music-download/album", asyncRoute(async (req, res) => {
+        sendSuccess(res, await musicDownload.album(req.body || {}));
+    }));
+
+    app.post("/api/music-download/playlists/recommend", asyncRoute(async (req, res) => { sendSuccess(res, await musicDownload.recommendPlaylists(req.body || {})); }));
+    app.post("/api/music-download/playlists/categories", asyncRoute(async (req, res) => { sendSuccess(res, await musicDownload.playlistCategories(req.body || {})); }));
+    app.post("/api/music-download/playlists/category", asyncRoute(async (req, res) => { sendSuccess(res, await musicDownload.categoryPlaylists(req.body || {})); }));
+    app.post("/api/music-download/playlists/user", asyncRoute(async (req, res) => { sendSuccess(res, await musicDownload.userPlaylists(req.body || {})); }));
+    app.post("/api/music-download/playback", asyncRoute(async (req, res) => { sendSuccess(res, await musicDownload.preparePlayback(req.body || {})); }));
+    app.post("/api/music-download/lyric", asyncRoute(async (req, res) => { sendSuccess(res, await musicDownload.lyric(req.body || {})); }));
+    app.delete("/api/music-download/playback/:ticket", asyncRoute(async (req, res) => { sendSuccess(res, { revoked:musicDownload.revokePlayback(req.params.ticket) }); }));
+
+    app.get("/api/music-download/login/sources", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.loginSources());
+    }));
+
+    app.post("/api/music-download/login/:source", asyncRoute(async (req, res) => {
+        sendSuccess(res, await musicDownload.createLogin(req.params.source));
+    }));
+
+    app.post("/api/music-download/login/qq-browser/start", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.startQQBrowserLogin());
+    }));
+
+    app.get("/api/music-download/login/qq-browser/status", asyncRoute(async (_req, res) => {
+        sendSuccess(res, musicDownload.qqBrowserLoginStatus());
+    }));
+
+    app.get("/api/music-download/login/:source/status", asyncRoute(async (req, res) => {
+        sendSuccess(res, await musicDownload.loginStatus(req.params.source, req.query.key));
+    }));
+
+    app.get("/api/music-download/cookies/status", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.cookieStatus());
+    }));
+
+    app.get("/api/music-download/cookies/diagnostics", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.cookieDiagnostics());
+    }));
+
+    app.post("/api/music-download/cookies/qq/validate", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.validateQQCredentials());
+    }));
+
+    app.get("/api/music-download/cookies/qq/local-sync", asyncRoute(async (_req, res) => {
+        sendSuccess(res, musicDownload.qqLocalSyncStatus());
+    }));
+
+    app.post("/api/music-download/cookies/qq/local-sync", asyncRoute(async (_req, res) => {
+        sendSuccess(res, await musicDownload.syncQQLocalCookie({ force:true, validate:true }));
+    }));
+
+    app.put("/api/music-download/cookies/:source", asyncRoute(async (req, res) => {
+        sendSuccess(res, await musicDownload.setCookie(req.params.source, req.body?.cookie));
+    }));
+
+    app.delete("/api/music-download/cookies/:source", asyncRoute(async (req, res) => {
+        sendSuccess(res, await musicDownload.deleteCookie(req.params.source));
+    }));
+
+    app.post("/api/music-download/jobs", asyncRoute(async (req, res) => {
+        sendSuccess(res, musicDownload.createJobs(req.body || {}));
+    }));
+
+    app.get("/api/music-download/jobs", asyncRoute(async (_req, res) => {
+        sendSuccess(res, musicDownload.listJobs());
+    }));
+
+    app.post("/api/music-download/jobs/:id/cancel", asyncRoute(async (req, res) => {
+        sendSuccess(res, musicDownload.cancelJob(req.params.id));
+    }));
+
+    app.post("/api/music-download/jobs/:id/retry", asyncRoute(async (req, res) => {
+        sendSuccess(res, musicDownload.retryJob(req.params.id));
+    }));
+    app.delete("/api/music-download/jobs", asyncRoute(async (_req, res) => {
+        sendSuccess(res, musicDownload.clearFinishedJobs());
+    }));
+    app.delete("/api/music-download/jobs/:id", asyncRoute(async (req, res) => {
+        sendSuccess(res, musicDownload.deleteJob(req.params.id));
     }));
 
     app.get("/api/dns/access", asyncRoute((_req, res) => {

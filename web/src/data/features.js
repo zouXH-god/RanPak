@@ -12,16 +12,30 @@ export const featureGroups = [
     ],
   },
   {
+    key: 'network',
+    title: '网络工具',
+    tone: 'blue',
+    icon: 'Connection',
+    items: [
+      { label: '在线视频下载', description: '解析并下载受支持平台的视频、音频和播放列表。', icon: 'Download', to: '/online-media-download', keywords: ['yt-dlp', 'video', 'audio', 'download', '视频', '音频', '下载'] },
+      { label: '在线音乐下载', description: '搜索或解析音乐、歌单和专辑，并加入本地下载队列。', icon: 'Headset', to: '/online-music-download', keywords: ['music', 'song', 'playlist', 'album', '音乐', '歌曲', '歌单', '下载'] },
+    ],
+  },
+  {
     key: 'dev',
     title: '开发工具',
     tone: 'slate',
     icon: 'Paperclip',
     items: [
+      { label: 'MCP 通道', description: '统一组合应用工具，通过一个信息链接分享给其他 AI 会话。', icon: 'Connection', to: '/mcp', keywords: ['mcp', 'ai', '共享', '通道', '工具'] },
       { label: '域名管理', description: '管理 DNS 账号、域名解析和记录状态。', icon: 'Paperclip', to: '/dns', keywords: ['dns', 'domain'] },
       { label: 'JSON 编辑器', description: '编辑、格式化、校验和导入导出 JSON。', icon: 'Document', to: '/json-editor', keywords: ['json'] },
       { label: 'Base 字符串转换', description: '将字符串或文件转换为 Base64、Base32、Base58 等编码。', icon: 'Connection', to: '/base-string-convert', keywords: ['base64', 'base32', 'base58', '编码'] },
       { label: 'HTTP 请求', description: '发送接口请求，支持 curl 导入、Headers、Body 和响应查看。', icon: 'Promotion', to: '/http-request', keywords: ['http', 'request', 'curl', 'api'] },
+      { label: 'AI 工作流', description: '通过可视化节点编排文本、图片、视频生成和 Python 处理。', icon: 'Connection', to: '/ai-workflow', keywords: ['ai', 'workflow', 'node', '人工智能', '工作流', '节点'] },
+      { label: 'Codex 远程管理', description: '让手机查看本机项目、继续会话并处理任务审批。', icon: 'Monitor', to: '/codex-remote', keywords: ['codex', '远程', '会话', '任务', 'ai'] },
       { label: 'SSH 工具', description: '管理 SSH 连接、SFTP 文件和本地/远程端口映射。', icon: 'Connection', to: '/ssh-tool', keywords: ['ssh', 'sftp', 'tunnel', 'port', '端口映射'] },
+      { label: '服务器批量管理', description: '管理服务器组，批量执行脚本与命令，通过 Codex 检查并提交运维任务。', icon: 'SetUp', to: '/server-groups', keywords: ['ssh', '批量', '服务器', '脚本', 'mcp', 'codex'] },
       { label: 'SSL 证书查询', description: '查询 TLS 证书、有效期、签发者和 SAN。', icon: 'Lock', to: '/ssl-certificate', keywords: ['ssl', 'tls', 'certificate', '证书'] },
       { label: '随机字符串', description: '按长度、数量和字符集生成随机字符串。', icon: 'Key', to: '/random-string', keywords: ['random', 'password', '随机'] },
       { label: 'UUID 生成', description: '批量生成 UUID v4。', icon: 'Tickets', to: '/uuid-tool', keywords: ['uuid', 'guid'] },
@@ -107,15 +121,14 @@ export const featureGroups = [
     ],
   },
   {
-    key: 'other',
-    title: '其他',
+    key: 'settings',
+    title: '设置',
     tone: 'pink',
     icon: 'Tools',
     items: [
-      { label: 'Standups', description: '查看和整理站会记录。', icon: 'Tools', to: '/standups', keywords: ['standup'] },
-      { label: 'My Calendar', description: '打开日历视图和日程安排。', icon: 'Calendar', to: '/calendar', keywords: ['calendar'] },
-      { label: '云端管理', description: '管理云端同步数据与账号。', icon: 'Upload', to: '/cloud-management', keywords: ['cloud', 'sync', '云端', '同步'] },
-      { label: 'Settings', description: '调整应用通用设置。', icon: 'Setting', to: '/settings', keywords: ['settings'] },
+      { label: '常规设置', description: '配置启动行为、外置工具与资源目录。', icon: 'Setting', to: '/settings', keywords: ['settings', 'general', '常规'] },
+      { label: '功能管理', description: '管理首页和侧边栏中显示的功能。', icon: 'SetUp', to: '/feature-management', keywords: ['features', 'visibility', '功能', '显示'] },
+      { label: '云端管理', description: '配置云端同步并管理数据与账号。', icon: 'Upload', to: '/cloud-management', keywords: ['cloud', 'sync', '云端', '同步'] },
     ],
   },
 ]
@@ -162,7 +175,9 @@ export function filterHiddenFeatures(groups, hiddenKeys) {
   return groups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => !hiddenKeys.has(featureKey(item))),
+      items: group.key === 'settings'
+        ? group.items
+        : group.items.filter((item) => !hiddenKeys.has(featureKey(item))),
     }))
     .filter((group) => group.items.length > 0)
 }

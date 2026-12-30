@@ -83,16 +83,37 @@ function upsertDnsAccount(account = {}) {
     const type = String(account.type || "").trim();
     const accessKeyId = String(account.access_key_id || "").trim();
     const accessKeySecret = String(account.access_key_secret || "").trim();
+    const requestedAuthMode = String(account.auth_mode || "").trim().toLowerCase();
+    const authMode = ["global", "global_api_key", "api_key"].includes(requestedAuthMode)
+        ? "global_api_key"
+        : "api_token";
     if (!name) throw new Error("账号名称不能为空");
     if (!type) throw new Error("服务商类型不能为空");
     const config = loadDnsConfig();
     const list = Array.isArray(config.dns_access) ? config.dns_access : [];
     const index = list.findIndex((item) => item.name === name);
-    if (index < 0) {
-        if (!accessKeyId) throw new Error("AccessKey ID 不能为空");
-        if (!accessKeySecret) throw new Error("AccessKey Secret 不能为空");
+    const existing = index >= 0 ? list[index] : null;
+    const isCloudflare = type.toLowerCase() === "cloudflare";
+    const previousAuthModeValue = String(existing?.auth_mode || "api_token").toLowerCase();
+    const previousAuthMode = ["global", "global_api_key", "api_key"].includes(previousAuthModeValue)
+        ? "global_api_key"
+        : "api_token";
+    const providerChanged = Boolean(existing && String(existing.type || "").toLowerCase() !== type.toLowerCase());
+    const credentialsMustBeProvided = index < 0 || providerChanged || (isCloudflare && previousAuthMode !== authMode);
+    if (isCloudflare && authMode === "api_token") {
+        if (credentialsMustBeProvided && !accessKeyId && !accessKeySecret) {
+            throw new Error("Cloudflare API Token 不能为空");
+        }
+    } else if (credentialsMustBeProvided) {
+        if (!accessKeyId) {
+            throw new Error(isCloudflare ? "Cloudflare 账号邮箱不能为空" : "AccessKey ID 不能为空");
+        }
+        if (!accessKeySecret) {
+            throw new Error(isCloudflare ? "Cloudflare Global API Key 不能为空" : "AccessKey Secret 不能为空");
+        }
     }
     const nextAccount = { name, type };
+    if (isCloudflare) nextAccount.auth_mode = authMode;
     if (accessKeyId) nextAccount.access_key_id = accessKeyId;
     if (accessKeySecret) nextAccount.access_key_secret = accessKeySecret;
     if (index >= 0) list.splice(index, 1, { ...list[index], ...nextAccount });

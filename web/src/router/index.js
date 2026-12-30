@@ -23,9 +23,8 @@ const Game2048 = () => import('../pages/Game2048.vue')
 const SudokuGame = () => import('../pages/SudokuGame.vue')
 const DinoRunner = () => import('../pages/DinoRunner.vue')
 const Files = () => import('../pages/Files.vue')
-const Standups = () => import('../pages/Standups.vue')
-const Calendar = () => import('../pages/Calendar.vue')
 const Settings = () => import('../pages/Settings.vue')
+const FeatureManagement = () => import('../pages/FeatureManagement.vue')
 const ImageEditor = () => import('../pages/ImageEditor.vue')
 const ImageCompress = () => import('../pages/ImageCompress.vue')
 const ImageConvert = () => import('../pages/ImageConvert.vue')
@@ -43,6 +42,7 @@ const TimeTools = () => import('../pages/TimeToolsRuntime.vue')
 const TimerDisplayWindow = () => import('../pages/TimerDisplayWindow.vue')
 const Clicker = () => import('../pages/Clicker.vue')
 const TaskFlow = () => import('../pages/TaskFlow.vue')
+const AiWorkflow = () => import('../pages/AiWorkflow.vue')
 const TaskFlowOverlay = () => import('../pages/TaskFlowOverlay.vue')
 const FinalShellActive = () => import('../pages/FinalShellActive.vue')
 const MemeMaker = () => import('../pages/MemeMaker.vue')
@@ -50,8 +50,11 @@ const ImageViewerWindow = () => import('../pages/ImageViewerWindow.vue')
 const CloudManagement = () => import('../pages/CloudManagement.vue')
 const RemoteControl = () => import('../pages/RemoteControl.vue')
 const SftpFileEditorWindow = () => import('../pages/SftpFileEditorWindow.vue')
+const ServerTransferWindow = () => import('../pages/ServerTransferWindow.vue')
 const CollectionTerminalWindow = () => import('../pages/CollectionTerminalWindow.vue')
 const BrowserIsolation = () => import('../pages/BrowserIsolation.vue')
+const OnlineMediaDownload = () => import('../pages/OnlineMediaDownload.vue')
+const OnlineMusicDownload = () => import('../pages/OnlineMusicDownload.vue')
 
 export default createRouter({
   history: createWebHistory(),
@@ -59,11 +62,13 @@ export default createRouter({
     { path: '/', redirect: '/home' },
     { path: '/home', name: 'home', component: Home, meta: { title: '首页' } },
     { path: '/pic', redirect: '/home' },
+    { path: '/mcp', name: 'mcpHub', component: () => import('../pages/McpHub.vue'), meta: { title: 'MCP 通道', pageKey: '/mcp' } },
     { path: '/dns', name: 'dns', component: Dns, meta: { title: 'Dns' } },
     { path: '/json-editor', name: 'jsonEditor', component: JsonEditor, meta: { title: 'JSON 编辑器' } },
     { path: '/base-string-convert', name: 'baseStringConvert', component: BaseStringConvert, meta: { title: 'Base 字符串转换' } },
     { path: '/http-request', name: 'httpRequestTool', component: HttpRequestTool, meta: { title: 'HTTP 请求工具' } },
     { path: '/ssh-tool', name: 'sshTool', component: SshTool, meta: { title: 'SSH 工具', keepAlive: true } },
+    { path: '/server-groups', name: 'serverGroups', component: () => import('../pages/ServerGroups.vue'), meta: { title: '服务器批量管理' } },
     { path: '/random-string', name: 'randomStringTool', component: RandomStringTool, meta: { title: '随机字符串生成' } },
     { path: '/ssl-certificate', name: 'sslCertificateTool', component: SslCertificateTool, meta: { title: 'SSL 证书查询' } },
     { path: '/uuid-tool', name: 'uuidTool', component: UuidTool, meta: { title: 'UUID 生成' } },
@@ -106,17 +111,21 @@ export default createRouter({
     { path: '/timer-display-window', name: 'timerDisplayWindow', component: TimerDisplayWindow, meta: { title: '定时器展示', overlay: true } },
     { path: '/finalshell-active', name: 'finalshellActive', component: FinalShellActive, meta: { title: 'FinalShell Active' } },
     { path: '/task-flow', name: 'taskFlow', component: TaskFlow, meta: { title: '任务流助手' } },
+    { path: '/ai-workflow', name: 'aiWorkflow', component: AiWorkflow, meta: { title: 'AI 工作流' } },
     { path: '/task-flow-overlay', name: 'taskFlowOverlay', component: TaskFlowOverlay, meta: { title: '任务流', overlay: true } },
     { path: '/image-viewer', name: 'imageViewer', component: ImageViewerWindow, meta: { title: '图片查看', overlay: true } },
     { path: '/sftp-file-editor', name: 'sftpFileEditor', component: SftpFileEditorWindow, meta: { title: 'SFTP 文件编辑器', overlay: true } },
+    { path: '/server-transfer', name: 'serverTransfer', component: ServerTransferWindow, meta: { title: '服务器文件互传', overlay: true } },
     { path: '/collection-terminal', name: 'collectionTerminal', component: CollectionTerminalWindow, meta: { title: '集合终端', overlay: true } },
     { path: '/clicker', name: 'clicker', component: Clicker, meta: { title: '模拟点击' } },
     { path: '/browser-isolation', name: 'browserIsolation', component: BrowserIsolation, meta: { title: '隔离浏览器' } },
-    { path: '/standups', name: 'standups', component: Standups, meta: { title: 'Standups' } },
-    { path: '/calendar', name: 'calendar', component: Calendar, meta: { title: 'My Calendar' } },
-    { path: '/settings', name: 'settings', component: Settings, meta: { title: 'Settings' } },
+    { path: '/online-media-download', name: 'onlineMediaDownload', component: OnlineMediaDownload, meta: { title: '在线视频下载' } },
+    { path: '/online-music-download', name: 'onlineMusicDownload', component: OnlineMusicDownload, meta: { title: '在线音乐下载' } },
+    { path: '/settings', name: 'settings', component: Settings, props: { mode: 'general' }, meta: { title: '常规设置', settingsMode: 'general' } },
+    { path: '/feature-management', name: 'featureManagement', component: FeatureManagement, meta: { title: '功能管理', settingsMode: 'features' } },
     { path: '/cloud-management', name: 'cloudManagement', component: CloudManagement, meta: { title: '云端管理' } },
     { path: '/remote-control', name: 'remoteControl', component: RemoteControl, meta: { title: '设备控制' } },
+    { path: '/codex-remote', name: 'codexRemote', component: () => import('../pages/CodexRemote.vue'), meta: { title: 'Codex 远程管理' } },
     { path: '/:pathMatch(.*)*', redirect: '/home' },
   ]
 })

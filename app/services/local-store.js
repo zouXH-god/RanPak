@@ -5,7 +5,7 @@ const { EventEmitter } = require('events');
 const { DatabaseSync } = require('node:sqlite');
 
 const events = new EventEmitter();
-const SENSITIVE_TYPES = new Set(['app_config', 'cloud_config', 'dns_account', 'ssh_profile', 'ssh_private_key', 'ssh_import_source']);
+const SENSITIVE_TYPES = new Set(['mcp_service', 'app_config', 'cloud_config', 'dns_account', 'ssh_profile', 'ssh_private_key', 'ssh_import_source', 'ai_provider', 'server_group_script', 'server_group_task', 'server_group_run', 'server_group_plugin_config', 'server_group_nginx_index', 'server_group_nginx_file', 'server_group_nginx_status']);
 const SYNCABLE_TYPES = new Set(['ssh_profile','ssh_folder','ssh_private_key','ssh_import_source','ssh_preset_command','dns_account','ssh_history','local_storage']);
 const LOCAL_ONLY_ENTITIES = new Set(['local_storage:ran-pak.badge-print.history']);
 let db;

@@ -6,11 +6,46 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 contextBridge.exposeInMainWorld('electronAPI', {
     platform: process.platform,
+    codexRemote: {
+        state: () => ipcRenderer.invoke('codex-remote:state'),
+        enable: (enabled) => ipcRenderer.invoke('codex-remote:enable', enabled),
+        configure: (options) => ipcRenderer.invoke('codex-remote:configure', options),
+        pair: () => ipcRenderer.invoke('codex-remote:pair'),
+        revoke: (deviceId) => ipcRenderer.invoke('codex-remote:revoke', deviceId),
+        confirmThread: (threadId) => ipcRenderer.invoke('codex-remote:confirm-thread', threadId),
+        request: (method, params = {}) => ipcRenderer.invoke('codex-remote:request', method, params),
+        onState: (callback) => {
+            const listener = (_event, state) => callback(state);
+            ipcRenderer.on('codex-remote:state', listener);
+            return () => ipcRenderer.removeListener('codex-remote:state', listener);
+        },
+    },
     getPathForFile: (file) => webUtils.getPathForFile(file),
+    mcp: {
+        workflowProposals: (id) => ipcRenderer.invoke('mcp:workflow-proposals', id),
+        workflowApply: (args) => ipcRenderer.invoke('mcp:workflow-apply', args),
+        tools: (id) => ipcRenderer.invoke('mcp:tools', id),
+        options: () => ipcRenderer.invoke('mcp:options'),
+        create: (args) => ipcRenderer.invoke('mcp:create', args),
+        list: () => ipcRenderer.invoke('mcp:list'),
+        info: (id) => ipcRenderer.invoke('mcp:info', id),
+        revoke: (id) => ipcRenderer.invoke('mcp:revoke', id),
+        setExpiry: (args) => ipcRenderer.invoke('mcp:expiry', args),
+        restore: () => ipcRenderer.invoke('mcp:restore'),
+    },
+    dnsMcp: {
+        setExpiry: (args) => ipcRenderer.invoke('dns:mcp-expiry', args),
+        restore: () => ipcRenderer.invoke('dns:mcp-restore'),
+        create: (args) => ipcRenderer.invoke('dns:mcp-create', args),
+        list: () => ipcRenderer.invoke('dns:mcp-list'),
+        info: (id) => ipcRenderer.invoke('dns:mcp-info', id),
+        revoke: (id) => ipcRenderer.invoke('dns:mcp-revoke', id),
+    },
     getFileTypeIcon: (filename) => ipcRenderer.invoke('app:file-type-icon', filename),
     getFileTypeAssociation: (filename) => ipcRenderer.invoke('app:file-type-association', filename),
     apiBaseUrl: process.env.RAN_PAK_API_BASE_URL || 'http://127.0.0.1:8000/api',
     selectImageFiles: () => ipcRenderer.invoke('dialog:select-image-files'),
+    captureCurrentScreenForQr: () => ipcRenderer.invoke('qr-code:capture-current-screen'),
     selectVideoFiles: () => ipcRenderer.invoke('dialog:select-video-files'),
     selectSshPrivateKey: () => ipcRenderer.invoke('dialog:select-ssh-private-key'),
     selectSftpUploadFile: () => ipcRenderer.invoke('dialog:select-sftp-upload-file'),
@@ -19,6 +54,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     selectOutputDirectory: () => ipcRenderer.invoke('dialog:select-directory'),
     selectFfmpegBinary: () => ipcRenderer.invoke('dialog:select-ffmpeg-binary'),
     selectFfprobeBinary: () => ipcRenderer.invoke('dialog:select-ffprobe-binary'),
+    selectCookieFile: () => ipcRenderer.invoke('dialog:select-cookie-file'),
     selectLive2dDirectory: () => ipcRenderer.invoke('dialog:select-directory'),
     selectLive2dCatalogFile: () => ipcRenderer.invoke('dialog:select-live2d-catalog-file'),
     selectMemeBinary: () => ipcRenderer.invoke('dialog:select-meme-binary'),
@@ -26,6 +62,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     showItemInFolder: (filePath) => ipcRenderer.invoke('shell:show-item-in-folder', filePath),
     openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
     openPath: (filePath) => ipcRenderer.invoke('shell:open-path', filePath),
+    trashItem: (filePath) => ipcRenderer.invoke('shell:trash-item', filePath),
     selectAnyFile: () => ipcRenderer.invoke('dialog:select-any-file'),
     alarmSoundDataUrl: (filePath) => ipcRenderer.invoke('alarm-sound:data-url', filePath),
     openReminderWindow: (payload) => ipcRenderer.invoke('reminder-window:open', payload),
@@ -96,10 +133,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     devTools: {
         httpRequest: (payload) => ipcRenderer.invoke('dev-tools:http-request', payload),
         querySslCertificate: (payload) => ipcRenderer.invoke('dev-tools:ssl-certificate', payload),
+        selectSslCertificateFile: () => ipcRenderer.invoke('dev-tools:ssl-certificate-select-file'),
+        parseSslCertificate: (payload) => ipcRenderer.invoke('dev-tools:ssl-certificate-parse', payload),
         loadDevToolStore: () => ipcRenderer.invoke('dev-tools:load-store'),
         saveDevToolStore: (payload) => ipcRenderer.invoke('dev-tools:save-store', payload),
     },
     ssh: {
+        mcpList: () => ipcRenderer.invoke('ssh:mcp-list'),
+        mcpCreate: (args) => ipcRenderer.invoke('ssh:mcp-create', args),
+        mcpInfo: (id) => ipcRenderer.invoke('ssh:mcp-info', id),
+        mcpRevoke: (id) => ipcRenderer.invoke('ssh:mcp-revoke', id),
+        mcpSetExpiry: (args) => ipcRenderer.invoke('ssh:mcp-expiry', args),
+        mcpRestore: () => ipcRenderer.invoke('ssh:mcp-restore'),
+        shareConnection: (id) => ipcRenderer.invoke('ssh:share-connection', id),
+        stopSharing: (id) => ipcRenderer.invoke('ssh:stop-sharing', id),
         listProfiles: () => ipcRenderer.invoke('ssh:list-profiles'),
         listFolders: () => ipcRenderer.invoke('ssh:list-folders'),
         saveFolder: (payload) => ipcRenderer.invoke('ssh:save-folder', payload),
@@ -132,6 +179,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
         readRemoteFile: (payload) => ipcRenderer.invoke('ssh:read-remote-file', payload),
         inspectRemoteFile: (payload) => ipcRenderer.invoke('ssh:inspect-remote-file', payload),
         openFileEditor: (payload) => ipcRenderer.invoke('ssh:sftp-editor-open', payload),
+        openServerTransfer: (payload) => ipcRenderer.invoke('ssh:server-transfer:open', payload),
+        serverTransfer: {
+            state: () => ipcRenderer.invoke('ssh:server-transfer:state'),
+            browse: (payload) => ipcRenderer.invoke('ssh:server-transfer:browse', payload),
+            start: (payload) => ipcRenderer.invoke('ssh:server-transfer:start', payload),
+            cancel: (id) => ipcRenderer.invoke('ssh:server-transfer:cancel', id),
+            cleanup: () => ipcRenderer.invoke('ssh:server-transfer:cleanup'),
+            onChanged: (callback) => {
+                const listener = (_event, payload) => callback(payload);
+                ipcRenderer.on('ssh:server-transfer:changed', listener);
+                return () => ipcRenderer.removeListener('ssh:server-transfer:changed', listener);
+            },
+        },
         getFileEditorPayload: () => ipcRenderer.invoke('ssh:sftp-editor-payload'),
         activateFileEditorTab: (key) => ipcRenderer.invoke('ssh:sftp-editor-activate', key),
         closeFileEditorTab: (key) => ipcRenderer.invoke('ssh:sftp-editor-close-tab', key),
@@ -161,6 +221,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         resumeTransfer: (transferId) => ipcRenderer.invoke('ssh:transfer-resume', transferId),
         cancelTransfer: (transferId) => ipcRenderer.invoke('ssh:transfer-cancel', transferId),
         prepareMedia: (payload) => ipcRenderer.invoke('ssh:media-prepare', payload),
+        startHls: (payload) => ipcRenderer.invoke('ssh:media-hls-start', payload),
+        hlsStatus: (payload) => ipcRenderer.invoke('ssh:media-hls-status', payload),
+        remoteMediaStatus: (payload) => ipcRenderer.invoke('ssh:remote-media-status', payload),
+        installRemoteFfmpeg: (payload) => ipcRenderer.invoke('ssh:remote-ffmpeg-install', payload),
+        saveRemoteMediaPreferences: (payload) => ipcRenderer.invoke('ssh:remote-media-preferences-save', payload),
+        clearRemoteMediaCache: (payload) => ipcRenderer.invoke('ssh:remote-media-cache-clear', payload),
         mediaThumbnail: (payload) => ipcRenderer.invoke('ssh:media-thumbnail', payload),
         cancelThumbnail: (requestId) => ipcRenderer.invoke('ssh:thumbnail-cancel', requestId),
         imageResource: (payload) => ipcRenderer.invoke('ssh:image-resource', payload),
@@ -192,6 +258,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
             const listener = (_event, payload) => callback(payload)
             ipcRenderer.on('ssh:transfer-progress', listener)
             return () => ipcRenderer.removeListener('ssh:transfer-progress', listener)
+        },
+    },
+    serverGroups: {
+        batchAddServers: payload => ipcRenderer.invoke('server-groups:batchAddServers', payload),
+        retryTask: payload => ipcRenderer.invoke('server-groups:retryTask', payload),
+        listPluginPackages: payload => ipcRenderer.invoke('server-groups:listPluginPackages', payload),
+        listPluginVersions: payload => ipcRenderer.invoke('server-groups:listPluginVersions', payload),
+        refreshPluginPackages: payload => ipcRenderer.invoke('server-groups:refreshPluginPackages', payload),
+        downloadPluginPackage: payload => ipcRenderer.invoke('server-groups:downloadPluginPackage', payload),
+        downloadMatchedPluginPackages: payload => ipcRenderer.invoke('server-groups:downloadMatchedPluginPackages', payload),
+        importPluginPackage: payload => ipcRenderer.invoke('server-groups:importPluginPackage', payload),
+        ...Object.fromEntries(['listPlugins', 'loadPlugin', 'listBundledPlugins', 'setPluginEnabled', 'installPluginFile', 'installPluginUrl', 'uninstallPlugin', 'pluginInspect', 'pluginSubmitTask', 'pluginSubmitScript', 'getPluginSettings', 'savePluginSettings', 'getPluginCache', 'getPluginCachedFile', 'clearPluginCache'].map(method => [method, payload => ipcRenderer.invoke(`server-groups:${method}`, payload)])),
+        ...Object.fromEntries(['listGroups', 'saveGroup', 'deleteGroup', 'profiles', 'listScripts', 'saveScript', 'deleteScript', 'inspect', 'submitTask', 'editTask', 'confirmTask', 'rejectTask', 'listTasks', 'getTask', 'taskLogs', 'cancelTask', 'listBridges', 'closeBridge', 'startCodex'].map(method => [method, payload => ipcRenderer.invoke(`server-groups:${method}`, payload)])),
+        onChanged: callback => {
+            const listener = (_event, payload) => callback(payload);
+            ipcRenderer.on('server-groups:changed', listener);
+            return () => ipcRenderer.removeListener('server-groups:changed', listener);
         },
     },
     localCodex: {
@@ -288,6 +371,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         },
     },
     remoteControl: {
+        addQuickApps: () => ipcRenderer.invoke('remote-control:apps-add'),
+        syncQuickApps: () => ipcRenderer.invoke('remote-control:apps-sync'),
+        removeQuickApp: (id) => ipcRenderer.invoke('remote-control:apps-remove', id),
         getState: () => ipcRenderer.invoke('remote-control:get-state'),
         refresh: () => ipcRenderer.invoke('remote-control:refresh'),
         openSession: (deviceId) => ipcRenderer.invoke('remote-control:open-session', deviceId),
@@ -304,6 +390,42 @@ contextBridge.exposeInMainWorld('electronAPI', {
             const listener = (_event, payload) => callback(payload)
             ipcRenderer.on('remote-control:state', listener)
             return () => ipcRenderer.removeListener('remote-control:state', listener)
+        },
+    },
+    aiWorkflow: {
+        list: () => ipcRenderer.invoke('ai-workflow:list'),
+        get: (id) => ipcRenderer.invoke('ai-workflow:get', id),
+        save: (value) => ipcRenderer.invoke('ai-workflow:save', value),
+        delete: (id) => ipcRenderer.invoke('ai-workflow:delete', id),
+        providers: () => ipcRenderer.invoke('ai-workflow:providers'),
+        saveProvider: (value) => ipcRenderer.invoke('ai-workflow:provider-save', value),
+        deleteProvider: (id) => ipcRenderer.invoke('ai-workflow:provider-delete', id),
+        testProvider: (id) => ipcRenderer.invoke('ai-workflow:provider-test', id),
+        settings: () => ipcRenderer.invoke('ai-workflow:settings'),
+        saveSettings: (value) => ipcRenderer.invoke('ai-workflow:settings-save', value),
+        detectPython: (value) => ipcRenderer.invoke('ai-workflow:python-detect', value),
+        preparePython: (id) => ipcRenderer.invoke('ai-workflow:python-prepare', id),
+        run: (id, options) => ipcRenderer.invoke('ai-workflow:run', id, options),
+        retry: (runId, nodeId) => ipcRenderer.invoke('ai-workflow:retry', runId, nodeId),
+        cancel: (id) => ipcRenderer.invoke('ai-workflow:cancel', id),
+        runs: (workflowId) => ipcRenderer.invoke('ai-workflow:runs', workflowId),
+        deleteRun: (id) => ipcRenderer.invoke('ai-workflow:run-delete', id),
+        cleanup: () => ipcRenderer.invoke('ai-workflow:cleanup'),
+        openEditMcp: (workflow) => ipcRenderer.invoke('ai-workflow:edit-open', workflow),
+        updateEditMcp: (sessionId, workflow) => ipcRenderer.invoke('ai-workflow:edit-update', sessionId, workflow),
+        planEdit: (sessionId, request, providerId, history) => ipcRenderer.invoke('ai-workflow:edit-plan', sessionId, request, providerId, history),
+        editProposal: (sessionId) => ipcRenderer.invoke('ai-workflow:edit-proposal', sessionId),
+        closeEditMcp: (sessionId) => ipcRenderer.invoke('ai-workflow:edit-close', sessionId),
+        editChats: (workflowId) => ipcRenderer.invoke('ai-workflow:edit-chats', workflowId),
+        saveEditChat: (chat) => ipcRenderer.invoke('ai-workflow:edit-chat-save', chat),
+        deleteEditChat: (chatId) => ipcRenderer.invoke('ai-workflow:edit-chat-delete', chatId),
+        on: (eventName, callback) => {
+            const allowed = ['run-status', 'node-status', 'node-output', 'node-log', 'provider-progress']
+            if (!allowed.includes(eventName)) return () => {}
+            const channel = `ai-workflow:${eventName}`
+            const listener = (_event, payload) => callback(payload)
+            ipcRenderer.on(channel, listener)
+            return () => ipcRenderer.removeListener(channel, listener)
         },
     },
     storage: {

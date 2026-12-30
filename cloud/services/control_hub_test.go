@@ -52,3 +52,24 @@ func TestControlHubRoutesOnlyToOnlineDevice(t *testing.T) {
 	}
 	hub.Unregister(client)
 }
+
+func TestCodexRelayCannotReachAnotherAccountComputer(t *testing.T) {
+	hub := newTestControlHub()
+	computer := &ControlClient{UserID: 2, DeviceID: "codex-pc", Send: make(chan []byte, 4)}
+	hub.Register(computer)
+	<-computer.Send
+	message := []byte(`{"type":"codex.request","sourceDeviceId":"forged","payload":{"method":"projects.list"}}`)
+	if err := hub.Send(1, "codex-pc", message); err == nil {
+		t.Fatal("Codex request crossed account boundary")
+	}
+	if len(computer.Send) != 0 {
+		t.Fatal("another account received Codex data")
+	}
+	if err := hub.Send(2, "codex-pc", message); err != nil {
+		t.Fatalf("same-account Codex route failed: %v", err)
+	}
+	if got := <-computer.Send; string(got) != string(message) {
+		t.Fatal("Codex relay changed the business payload")
+	}
+	hub.Unregister(computer)
+}

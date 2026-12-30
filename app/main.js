@@ -1,4 +1,4 @@
-const { app, BrowserWindow, nativeImage, dialog, ipcMain, shell, screen, globalShortcut, safeStorage, clipboard } = require('electron');
+const { app, BrowserWindow, nativeImage, dialog, ipcMain, shell, screen, desktopCapturer, globalShortcut, safeStorage, clipboard } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const tls = require('tls');
@@ -6,20 +6,44 @@ const dns = require('dns');
 const nodeCrypto = require('crypto');
 const { ClickerRuntime } = require('./services/clicker');
 const { SshRuntime } = require('./services/ssh');
+const { registerServerTransferIpc } = require('./services/server-transfer-ipc');
 const { SshMediaService } = require('./services/ssh-media');
 const { isWallpaperImage, prepareWindowsWallpaper, sanitizeWallpaperName, setWindowsWallpaper } = require('./services/wallpaper');
 const localCodex = require('./services/local-codex');
 const { CodexSshBridgeManager } = require('./services/codex-ssh-bridge');
+const { McpHub } = require('./services/mcp-hub');
+const { armExpiry, expiry, isExpired } = require('./services/mcp-persistence');
+let mcpHub;
+let mcpShutdown = false;
+let mcpShuttingDown = false;
+const { DnsMcpManager } = require('./services/dns-mcp');
+const dnsMcp = new DnsMcpManager({ store: require('./services/local-store') });
+ipcMain.handle('dns:mcp-create', (_event, args) => safeSshCall(() => getMcpHub().create({ sources: [{ kind: 'dns', args }], expiresAt: args.expiresAt })));
+ipcMain.handle('dns:mcp-list', () => safeSshCall(() => getMcpHub().list().filter(c => c.sources.some(s => s.kind === 'dns'))));
+ipcMain.handle('dns:mcp-info', (_event, id) => safeSshCall(() => getMcpHub().info(id)));
+ipcMain.handle('dns:mcp-expiry', (_event, args) => safeSshCall(() => getMcpHub().setExpiry(args)));
+ipcMain.handle('dns:mcp-restore', () => safeSshCall(() => getMcpHub().restore()));
+ipcMain.handle('dns:mcp-revoke', (_event, id) => safeSshCall(() => getMcpHub().revoke(id)));
+const { registerServerGroupIpc } = require('./services/server-group-ipc');
 const localStore = require('./services/local-store');
+const { parseLocalCertificate } = require('./services/certificate-parser');
+const { AiWorkflowService, fail: aiWorkflowFail } = require('./services/ai-workflow');
+const { WorkflowEditMcpManager } = require('./services/ai-workflow/edit-mcp');
 const badgeHistoryAssets = require('./services/badge-history-assets');
 const { findFileAssociation } = require('./services/file-associations');
 const { BrowserIsolationService } = require('./services/browser-isolation');
 const syncCrypto = require('./services/sync-crypto');
 const syncV2 = require('./services/cloud-sync-v2');
 const controlAgent = require('./services/remote-control/control-agent');
+const { registerCodexRemote } = require('./services/codex-remote');
+let codexRemote;
 
 let win;
+let serverGroups;
+let serverGroupsShutdown = false;
 let apiRuntime;
+let aiWorkflowService;
+const aiWorkflowEditMcp = new WorkflowEditMcpManager();
 let clockWin;
 
 function getWindowStatePath() {
@@ -74,6 +98,15 @@ let collectionTerminalWin = null;
 const collectionTerminals = new Map();
 let clickerRuntime;
 let sshRuntime;
+let serverTransferShutdown = false;
+let serverTransferShuttingDown = false;
+const serverTransfer = registerServerTransferIpc({
+    ipcMain, BrowserWindow,
+    createRuntime: () => new SshRuntime({ configPath: sshToolsStorePath(), safeStorage }),
+    getJournalPath: () => path.join(require('./services/config').RUNTIME_ROOT, 'config', 'server-transfer-cleanup.json'),
+    preloadPath: path.join(__dirname, 'preload.js'), buildRendererUrl,
+    getIcon: getAppIcon,
+});
 let sshMediaService;
 let codexSshBridge;
 let memeProcess = null;
@@ -1931,6 +1964,23 @@ ipcMain.handle('dialog:select-image-files', async () => {
     return result.canceled ? [] : result.filePaths;
 });
 
+ipcMain.handle('qr-code:capture-current-screen', async () => {
+    try {
+        const display = screen.getDisplayMatching(win?.getBounds?.() || screen.getPrimaryDisplay().bounds);
+        const scale = Number(display.scaleFactor || 1);
+        const thumbnailSize = {
+            width: Math.min(7680, Math.max(1, Math.round(display.size.width * scale))),
+            height: Math.min(4320, Math.max(1, Math.round(display.size.height * scale))),
+        };
+        const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize });
+        const source = sources.find((item) => String(item.display_id) === String(display.id)) || sources[0];
+        if (!source || source.thumbnail.isEmpty()) return { ok: false, error: '无法获取当前屏幕截图' };
+        return { ok: true, data: source.thumbnail.toDataURL() };
+    } catch (error) {
+        return { ok: false, error: error?.message || '屏幕截图失败' };
+    }
+});
+
 ipcMain.handle('dialog:select-video-files', async () => {
     const result = await dialog.showOpenDialog(win, {
         title: '选择视频或音频文件',
@@ -2077,6 +2127,18 @@ ipcMain.handle('dialog:select-ffprobe-binary', async () => {
     return result.canceled ? '' : (result.filePaths[0] || '');
 });
 
+ipcMain.handle('dialog:select-cookie-file', async () => {
+    const result = await dialog.showOpenDialog(win, {
+        title: '选择 Netscape Cookie 文件',
+        properties: ['openFile'],
+        filters: [
+            { name: 'Cookie 文本文件', extensions: ['txt', 'cookies'] },
+            { name: '全部文件', extensions: ['*'] },
+        ],
+    });
+    return result.canceled ? '' : (result.filePaths[0] || '');
+});
+
 ipcMain.handle('dialog:select-live2d-catalog-file', async () => {
     const result = await dialog.showOpenDialog(win, {
         title: '选择 Live2D model-catalog.json',
@@ -2116,6 +2178,19 @@ ipcMain.handle('shell:open-path', async (_event, filePath) => {
     const errorMessage = await shell.openPath(target);
     if (errorMessage) return { ok: false, error: errorMessage };
     return { ok: true };
+});
+
+ipcMain.handle('shell:trash-item', async (_event, filePath) => {
+    const target = String(filePath || '').trim();
+    if (!target || !path.isAbsolute(target)) return { ok: false, error: '文件路径无效' };
+    try {
+        const stat = fs.statSync(target);
+        if (!stat.isFile()) return { ok: false, error: '仅支持删除已下载的文件' };
+        await shell.trashItem(target);
+        return { ok: true };
+    } catch (error) {
+        return { ok: false, error: error?.message || '删除文件失败' };
+    }
 });
 
 ipcMain.handle('dialog:select-any-file', async () => {
@@ -2262,6 +2337,14 @@ ipcMain.handle('weather:forecast', async (_event, params = {}) => safeWeatherCal
 ipcMain.handle('weather:geocode', async (_event, params = {}) => safeWeatherCall(() => geocodeWeatherLocation(params)));
 ipcMain.handle('dev-tools:http-request', async (_event, payload = {}) => performDevHttpRequest(payload));
 ipcMain.handle('dev-tools:ssl-certificate', async (_event, payload = {}) => querySslCertificate(payload));
+ipcMain.handle('dev-tools:ssl-certificate-select-file', async () => {
+    const result = await dialog.showOpenDialog(win, { title: '选择证书文件', properties: ['openFile'], filters: [{ name: '证书文件', extensions: ['pem', 'crt', 'cer', 'der'] }, { name: '全部文件', extensions: ['*'] }] });
+    return result.canceled ? '' : (result.filePaths[0] || '');
+});
+ipcMain.handle('dev-tools:ssl-certificate-parse', async (_event, payload = {}) => {
+    try { return { ok: true, data: parseLocalCertificate(payload) }; }
+    catch (error) { return { ok: false, error: error?.message || '证书解析失败' }; }
+});
 ipcMain.handle('dev-tools:load-store', async () => readDevToolStore());
 ipcMain.handle('dev-tools:save-store', async (_event, payload = {}) => writeDevToolStore(payload));
 
@@ -2292,9 +2375,82 @@ function getSshMediaService() {
 }
 
 function getCodexSshBridge() {
-    if (!codexSshBridge) codexSshBridge = new CodexSshBridgeManager({ getRuntime: getSshRuntime });
+    if (!codexSshBridge) codexSshBridge = new CodexSshBridgeManager({ getRuntime: getSshRuntime, store: localStore });
     return codexSshBridge;
 }
+
+function getMcpHub() {
+    if (mcpHub) return mcpHub;
+    const raw = (manager, id) => {
+        const b = manager.bridges.get(id);
+        if (!b || isExpired(b.expiresAt)) throw new Error('工具来源未运行或授权已失效');
+        return { id, url: b.url, token: b.token, expiresAt: b.expiresAt };
+    };
+    const groupCreate = (args, expiresAt) => serverGroups.mcp.create(args.groupId, { expiresAt, profileIds: args.profileIds });
+    const workflowCreate = args => {
+        const workflow = args.workflow || aiWorkflowService.getWorkflow(args.workflowId);
+        if (!workflow) throw new Error('工作流不存在');
+        return aiWorkflowEditMcp.create(workflow);
+    };
+    mcpHub = new McpHub({ store: localStore, adapters: {
+        ssh: {
+            create: (args, expiresAt) => getCodexSshBridge().create(args.profileId || '', { shared: !args.sessionOnly, folderId: args.folderId, expiresAt }),
+            info: id => raw(getCodexSshBridge(), id),
+            revoke: id => getCodexSshBridge().revoke(id),
+            setExpiry: (id, expiresAt) => { const manager = getCodexSshBridge(), b = manager.bridges.get(id); if (b?.shared) manager.setExpiry(id, expiresAt); else if (b) { b.expiresAt = expiresAt; armExpiry(b, () => manager.revoke(id)); } },
+            list: () => getCodexSshBridge().list(),
+            args: item => ({ profileId: item.profileId, folderId: item.folderId }),
+            scope: (id, args) => {
+                const b = getCodexSshBridge().bridges.get(id) || getCodexSshBridge().saved.get(id) || args;
+                return b.folderId ? { folderId: b.folderId, name: getSshRuntime().listFolders().find(f => f.id === b.folderId)?.name || b.folderId, includesChildren: true } : { profileId: b.profileId, name: getSshRuntime().listProfiles().find(p => p.id === b.profileId)?.name || b.profileId };
+            },
+        },
+        dns: {
+            create: (args, expiresAt) => dnsMcp.create({ ...args, expiresAt }), info: id => dnsMcp.info(id), revoke: id => dnsMcp.revoke(id),
+            setExpiry: (id, expiresAt) => dnsMcp.setExpiry(id, expiresAt), list: () => dnsMcp.list(),
+            args: item => ({ scope: item.scope, account: item.accounts?.[0]?.name, domain: item.domain?.domain, domainId: item.domain?.domainId }),
+            scope: id => { const b = dnsMcp.bridges.get(id) || dnsMcp.saved.get(id); return { scope: b.scope, accounts: b.accounts, domain: b.domain }; },
+        },
+        group: {
+            subscribe: callback => { serverGroups.service.on('changed', callback); return () => serverGroups.service.off('changed', callback); },
+            create: groupCreate, recreate: (args, expiresAt) => serverGroups.mcp.create(args.groupId, { expiresAt, profileIds: args.profileIds, id: args.bridgeId }), info: id => raw(serverGroups.mcp, id), revoke: id => serverGroups.mcp.revoke(id),
+            setExpiry: (id, expiresAt) => { const b = serverGroups.mcp.bridges.get(id); if (!b) throw new Error('组服务未运行'); b.expiresAt = expiresAt; armExpiry(b, () => serverGroups.mcp.revoke(id)); },
+            snapshot: (args, bridge) => ({ groupId: args.groupId, bridgeId: bridge.id, profileIds: [...serverGroups.mcp.bridges.get(bridge.id).allowed] }),
+            scope: (id, args) => ({ groupId: args.groupId, name: serverGroups.service.group(args.groupId).name, profileIds: [...serverGroups.mcp.bridges.get(id).allowed], execution: '任务需用户在应用中预览确认后执行' }),
+        },
+        workflow: {
+            create: workflowCreate, recreate: workflowCreate,
+            info: id => { const b = aiWorkflowEditMcp.get(id); return { id, token: b.token, url: `http://127.0.0.1:${b.server.address().port}/mcp`, expiresAt: null }; },
+            revoke: id => aiWorkflowEditMcp.close(id),
+            snapshot: (args, bridge) => ({ workflowId: args.workflowId, workflow: aiWorkflowEditMcp.get(bridge.id).workflow }),
+            scope: (id, args) => { const w = aiWorkflowEditMcp.get(id).workflow; return { workflowId: w.id, name: w.name || w.id, editing: '仅修改提案，需在应用中确认应用；不执行工作流' }; },
+        },
+    } });
+    return mcpHub;
+}
+function mcpWorkflowReviewContext() { return { hub: getMcpHub(), editor: aiWorkflowEditMcp, workflows: aiWorkflowService }; }
+ipcMain.handle('mcp:workflow-proposals', (_event, id) => safeSshCall(() => require('./services/mcp-workflow-review').proposals(mcpWorkflowReviewContext(), id)));
+ipcMain.handle('mcp:workflow-apply', (_event, args) => safeSshCall(() => require('./services/mcp-workflow-review').apply(mcpWorkflowReviewContext(), args)));
+ipcMain.handle('mcp:options', () => safeSshCall(() => ({
+    profiles: getSshRuntime().listProfiles(), folders: getSshRuntime().listFolders(),
+    accounts: require('./services/dns').getDnsAccounts().map(a => ({ value: a.name, label: a.name, type: a.type })),
+    groups: serverGroups.service.groups(), workflows: aiWorkflowService.listWorkflows().map(w => ({ id: w.id, name: w.name || w.id })),
+})));
+ipcMain.handle('mcp:create', (_event, args) => safeSshCall(() => getMcpHub().create(args)));
+ipcMain.handle('mcp:list', () => safeSshCall(() => getMcpHub().list()));
+ipcMain.handle('mcp:tools', (_event, id) => safeSshCall(async () => {
+    const hub = getMcpHub();
+    const channel = hub.channels.get(id);
+    if (!channel) throw new Error('MCP 通道不存在');
+    return (await hub.tools(channel)).map(({ source, originalName, ...tool }) => tool);
+}));
+ipcMain.handle('mcp:info', (_event, id) => safeSshCall(() => getMcpHub().info(id)));
+ipcMain.handle('mcp:revoke', (_event, id) => safeSshCall(() => getMcpHub().revoke(id)));
+ipcMain.handle('mcp:expiry', (_event, args) => safeSshCall(() => getMcpHub().setExpiry(args)));
+ipcMain.handle('mcp:restore', () => safeSshCall(async () => {
+    await Promise.all([dnsMcp.restore(), getCodexSshBridge().restore()]);
+    return getMcpHub().restore();
+}));
 
 async function safeSshCall(handler) {
     try {
@@ -2330,7 +2486,11 @@ ipcMain.handle('ssh:remote-import-sources', async () => safeSshCall(() => getSsh
 ipcMain.handle('ssh:remote-import-source-save', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().saveRemoteImportSource(payload)));
 ipcMain.handle('ssh:remote-import-source-delete', async (_event, id = '') => safeSshCall(() => getSshRuntime().deleteRemoteImportSource(id)));
 ipcMain.handle('ssh:remote-import-source-sync', async (_event, id = '') => safeSshCall(() => getSshRuntime().syncRemoteImportSource(id)));
-ipcMain.handle('ssh:delete-profile', async (_event, id = '') => safeSshCall(() => getSshRuntime().deleteProfile(id)));
+ipcMain.handle('ssh:delete-profile', async (_event, id = '') => safeSshCall(async () => {
+    const result = await getSshRuntime().deleteProfile(id);
+    await getCodexSshBridge().revokeProfile(id);
+    return result;
+}));
 ipcMain.handle('ssh:list-private-keys', async () => safeSshCall(() => getSshRuntime().listPrivateKeys()));
 ipcMain.handle('ssh:save-private-key', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().savePrivateKey(payload)));
 ipcMain.handle('ssh:delete-private-key', async (_event, id = '') => safeSshCall(() => getSshRuntime().deletePrivateKey(id)));
@@ -2368,9 +2528,20 @@ ipcMain.handle('ssh:export-preset-commands-file', async () => {
     });
 });
 ipcMain.handle('ssh:connect', async (_event, id = '') => safeSshCall(() => getSshRuntime().connect(id)));
+ipcMain.handle('ssh:mcp-list', () => safeSshCall(() => getMcpHub().list().filter(c => c.sources.some(s => s.kind === 'ssh'))));
+ipcMain.handle('ssh:mcp-create', (_event, args = {}) => safeSshCall(() => getMcpHub().create({ sources: [{ kind: 'ssh', args }], expiresAt: args.expiresAt })));
+ipcMain.handle('ssh:mcp-info', (_event, id) => safeSshCall(() => getMcpHub().info(id)));
+ipcMain.handle('ssh:mcp-revoke', (_event, id) => safeSshCall(() => getMcpHub().revoke(id)));
+ipcMain.handle('ssh:mcp-expiry', (_event, args) => safeSshCall(() => getMcpHub().setExpiry(args)));
+ipcMain.handle('ssh:mcp-restore', () => safeSshCall(() => getMcpHub().restore()));
+ipcMain.handle('ssh:share-connection', (_event, id) => safeSshCall(() => getMcpHub().create({ sources: [{ kind: 'ssh', args: { profileId: id } }] })));
+ipcMain.handle('ssh:stop-sharing', (_event, id) => safeSshCall(async () => {
+    for (const c of getMcpHub().list()) if (c.sources.some(s => s.kind === 'ssh' && s.scope.profileId === id)) await getMcpHub().revoke(c.id);
+    return true;
+}));
 ipcMain.handle('ssh:disconnect', async (_event, id = '') => safeSshCall(async () => {
     const result = await getSshRuntime().disconnect(id);
-    await getCodexSshBridge().revokeProfile(id);
+    await getCodexSshBridge().revokeProfile(id, { preserveShared: true });
     return result;
 }));
 ipcMain.handle('ssh:list-dir', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().listDir(payload)));
@@ -2384,6 +2555,12 @@ ipcMain.handle('ssh:transfer-pause', async (_event, transferId = '') => safeSshC
 ipcMain.handle('ssh:transfer-resume', async (_event, transferId = '') => safeSshCall(() => getSshRuntime().resumeTransfer(transferId)));
 ipcMain.handle('ssh:transfer-cancel', async (_event, transferId = '') => safeSshCall(() => getSshRuntime().cancelTransfer(transferId)));
 ipcMain.handle('ssh:media-prepare', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().prepare(payload)));
+ipcMain.handle('ssh:media-hls-start', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().startHls(payload)));
+ipcMain.handle('ssh:media-hls-status', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().hlsStatus(payload)));
+ipcMain.handle('ssh:remote-media-status', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().remoteMediaStatus(payload, Boolean(payload.force))));
+ipcMain.handle('ssh:remote-ffmpeg-install', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().installRemoteFfmpeg(payload)));
+ipcMain.handle('ssh:remote-media-preferences-save', async (_event, payload = {}) => safeSshCall(() => getSshRuntime().saveMediaPreferences(payload.profileId, payload.preferences)));
+ipcMain.handle('ssh:remote-media-cache-clear', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().clearRemoteMediaCache(payload)));
 ipcMain.handle('ssh:media-thumbnail', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().thumbnail(payload)));
 ipcMain.handle('ssh:thumbnail-cancel', async (_event, requestId = '') => safeSshCall(() => getSshMediaService().cancelThumbnail(requestId)));
 ipcMain.handle('ssh:image-resource', async (_event, payload = {}) => safeSshCall(() => getSshMediaService().imageResource(payload)));
@@ -2528,14 +2705,15 @@ ipcMain.handle('ssh-plugins:codex-connection-status', async (_event, profileId =
 ipcMain.handle('ssh-plugins:codex-start', async (_event, payload = {}) => {
     let bridge;
     try {
-        bridge = await getCodexSshBridge().create(String(payload.profileId || ''));
+        const created = await getMcpHub().create({ name: 'Codex SSH 会话', expiresAt: Date.now() + 12 * 3600000, temporary: true, sources: [{ kind: 'ssh', args: { profileId: String(payload.profileId || ''), sessionOnly: true } }] });
+        bridge = await getMcpHub().legacyBridge(created.id);
         return { ok: true, data: await localCodex.startSession({
             bridge,
             firstRequest: String(payload.firstRequest || ''),
             guidance: String(payload.guidance || ''),
         }) };
     } catch (e) {
-        if (bridge?.id) await getCodexSshBridge().revoke(bridge.id);
+        if (bridge?.id) await getMcpHub().revoke(bridge.id);
         return { ok: false, error: e.message };
     }
 });
@@ -2702,6 +2880,43 @@ ipcMain.handle('cloud-sync:force-pull', async () => {
     try { return { ok: true, data: await cloudSync.forcePullAll() }; }
     catch (e) { return { ok: false, error: e.message }; }
 });
+function aiCall(action) {
+    return async (_event, ...args) => {
+        try { return { ok: true, data: await action(aiWorkflowService, ...args) }; }
+        catch (error) { return aiWorkflowFail(error); }
+    };
+}
+ipcMain.handle('ai-workflow:list', aiCall(service => service.listWorkflows()));
+ipcMain.handle('ai-workflow:get', aiCall((service, id) => service.getWorkflow(String(id))));
+ipcMain.handle('ai-workflow:save', aiCall((service, value) => service.saveWorkflow(value)));
+ipcMain.handle('ai-workflow:delete', aiCall((service, id) => service.deleteWorkflow(String(id))));
+ipcMain.handle('ai-workflow:providers', aiCall(service => service.listProviders()));
+ipcMain.handle('ai-workflow:provider-save', aiCall((service, value) => service.saveProvider(value)));
+ipcMain.handle('ai-workflow:provider-delete', aiCall((service, id) => service.deleteProvider(String(id))));
+ipcMain.handle('ai-workflow:provider-test', aiCall((service, id) => service.testProvider(String(id))));
+ipcMain.handle('ai-workflow:settings', aiCall(service => service.settings()));
+ipcMain.handle('ai-workflow:settings-save', aiCall((service, value) => service.saveSettings(value)));
+ipcMain.handle('ai-workflow:python-detect', aiCall((service, value) => service.detectPython(String(value))));
+ipcMain.handle('ai-workflow:python-prepare', aiCall((service, id) => service.prepareEnvironment(String(id))));
+ipcMain.handle('ai-workflow:run', aiCall((service, id, options) => service.run(String(id), options || {})));
+ipcMain.handle('ai-workflow:retry', aiCall((service, runId, nodeId) => service.retry(String(runId), String(nodeId))));
+ipcMain.handle('ai-workflow:cancel', aiCall((service, id) => service.cancel(String(id))));
+ipcMain.handle('ai-workflow:runs', aiCall((service, workflowId) => service.listRuns(workflowId && String(workflowId))));
+ipcMain.handle('ai-workflow:run-delete', aiCall((service, id) => service.deleteRun(String(id))));
+ipcMain.handle('ai-workflow:cleanup', aiCall(service => service.cleanup()));
+ipcMain.handle('ai-workflow:edit-open', aiCall(async (_service, workflow) => getMcpHub().create({ name: '工作流编辑会话', temporary: true, sources: [{ kind: 'workflow', args: { workflow } }] })));
+ipcMain.handle('ai-workflow:edit-update', aiCall((_service, sessionId, workflow) => aiWorkflowEditMcp.update(getMcpHub().backendId(String(sessionId), 'workflow'), workflow)));
+ipcMain.handle('ai-workflow:edit-plan', aiCall((_service, sessionId, request, providerId, history) => {
+    const provider = aiWorkflowService.getProvider(String(providerId));
+    if (!provider) throw new Error('请选择用于 AI 编辑的 Provider');
+    return aiWorkflowEditMcp.plan(getMcpHub().backendId(String(sessionId), 'workflow'), String(request), provider, history);
+}));
+ipcMain.handle('ai-workflow:edit-proposal', aiCall((_service, sessionId) => aiWorkflowEditMcp.proposal(getMcpHub().backendId(String(sessionId), 'workflow'))));
+ipcMain.handle('ai-workflow:edit-close', aiCall((_service, sessionId) => getMcpHub().revoke(String(sessionId))));
+ipcMain.handle('ai-workflow:edit-chats', aiCall((service, workflowId) => service.listEditChats(String(workflowId))));
+ipcMain.handle('ai-workflow:edit-chat-save', aiCall((service, chat) => service.saveEditChat(chat)));
+ipcMain.handle('ai-workflow:edit-chat-delete', aiCall((service, chatId) => service.deleteEditChat(String(chatId))));
+
 ipcMain.handle('storage:list', async (_event, type) => { try{return {ok:true,data:localStore.list(String(type)).map(row=>({id:row.entity_id,value:row.value}))}}catch(e){return {ok:false,error:e.message}} });
 ipcMain.handle('storage:get', async (_event, type, id) => { try{return {ok:true,data:localStore.get(String(type),String(id))}}catch(e){return {ok:false,error:e.message}} });
 ipcMain.handle('storage:put', async (_event, type, id, value) => { try{return {ok:true,data:localStore.put(String(type),String(id),value)}}catch(e){return {ok:false,error:e.message}} });
@@ -2921,6 +3136,18 @@ const remoteControlResult = async (operation) => {
     catch (e) { return { ok: false, error: e?.message || '远程控制操作失败' }; }
 };
 ipcMain.handle('remote-control:get-state', async () => ({ ok: true, data: controlAgent.snapshot() }));
+const quickApps = require('./services/remote-control/quick-apps');
+const updateQuickApps = async (operation) => {
+    await operation();
+    controlAgent.emitState();
+    return controlAgent.snapshot();
+};
+ipcMain.handle('remote-control:apps-add', async () => remoteControlResult(async () => {
+    const filePaths = await quickApps.pickShortcuts();
+    return updateQuickApps(() => quickApps.add(filePaths));
+}));
+ipcMain.handle('remote-control:apps-sync', async () => remoteControlResult(() => updateQuickApps(() => quickApps.sync())));
+ipcMain.handle('remote-control:apps-remove', async (_event, id) => remoteControlResult(() => updateQuickApps(() => quickApps.remove(id))));
 ipcMain.handle('remote-control:refresh', async () => remoteControlResult(() => controlAgent.refreshDevices()));
 ipcMain.handle('remote-control:open-session', async (_event, deviceId) => remoteControlResult(() => controlAgent.openSession(deviceId)));
 ipcMain.handle('remote-control:close-session', async (_event, deviceId) => remoteControlResult(() => controlAgent.closeSession(deviceId)));
@@ -3312,6 +3539,22 @@ app.whenReady().then(async () => {
     process.env.RAN_PAK_RUNTIME_DIR = app.getPath('userData');
     localStore.configure({ safeStorage });
     localStore.init();
+    codexRemote = registerCodexRemote({ ipcMain, BrowserWindow, safeStorage, root: app.getPath('userData'), controlAgent, store: localStore });
+    serverGroups = registerServerGroupIpc({ ipcMain, BrowserWindow, store: localStore, localCodex, dialog, getSshRuntime,
+        mcpChannels: {
+            create: async groupId => { const created = await getMcpHub().create({ name: 'Codex 服务器组会话', expiresAt: Date.now() + 12 * 3600000, temporary: true, sources: [{ kind: 'group', args: { groupId } }] }); return getMcpHub().legacyBridge(created.id); },
+            list: groupId => getMcpHub().list().filter(c => c.sources.some(s => s.kind === 'group' && s.scope.groupId === groupId)).map(c => ({ ...c, profileIds: c.sources.find(s => s.kind === 'group' && s.scope.groupId === groupId).scope.profileIds })),
+            revoke: id => getMcpHub().revoke(id),
+        },
+        createRuntime: () => new SshRuntime({ configPath: sshToolsStorePath(), safeStorage }),
+    });
+    aiWorkflowService = new AiWorkflowService({
+        store: localStore,
+        runtimeRoot: process.env.RAN_PAK_RUNTIME_DIR,
+        emit: (eventName, payload) => BrowserWindow.getAllWindows().forEach((targetWindow) => {
+            if (!targetWindow.isDestroyed()) targetWindow.webContents.send(`ai-workflow:${eventName}`, payload);
+        }),
+    });
     try { require('./services/storage-migration').migrate(); } catch (e) { dialog.showErrorBox('本地数据迁移失败', e.message); throw e; }
     localStore.subscribe((change) => {
         BrowserWindow.getAllWindows().forEach((targetWindow) => {
@@ -3331,6 +3574,8 @@ app.whenReady().then(async () => {
     try { loadCachedSyncKey({ allowLegacy: true }); } catch(e) { syncCrypto.lock(); console.error('[sync] cached key unavailable:',e.message); }
     // 恢复同步密钥后、自动同步启动前，将旧版 SSH 内层密文转换为跨设备可同步格式。
     getSshRuntime();
+    await Promise.all([dnsMcp.restore(), getCodexSshBridge().restore()]);
+    await getMcpHub().restore();
     const { startApiServer } = require('./services/api-server');
     apiRuntime = await startApiServer();
     process.env.RAN_PAK_API_BASE_URL = apiRuntime.baseUrl;
@@ -3387,9 +3632,41 @@ app.on('window-all-closed', () => {
     }
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+    if (!serverTransferShutdown) {
+        event.preventDefault();
+        if (!serverTransferShuttingDown) {
+            serverTransferShuttingDown = true;
+            Promise.resolve(serverTransfer.dispose()).catch(error => console.error('[server-transfer] shutdown:', error.message))
+                .finally(() => { serverTransferShutdown = true; app.quit(); });
+        }
+        return;
+    }
+    if (!mcpShutdown) {
+        event.preventDefault();
+        if (!mcpShuttingDown) {
+            mcpShuttingDown = true;
+            (async () => {
+                await mcpHub?.dispose();
+                await Promise.allSettled([dnsMcp.dispose(), codexSshBridge?.dispose()]);
+            })().catch(error => console.error('[mcp] shutdown:', error.message)).finally(() => { mcpShutdown = true; app.quit(); });
+        }
+        return;
+    }
+    if (serverGroups && !serverGroupsShutdown) {
+        event.preventDefault();
+        if (!serverGroups.stopping) {
+            serverGroups.stopping = true;
+            serverGroups.dispose().finally(() => { serverGroupsShutdown = true; app.quit(); });
+        }
+        return;
+    }
     appQuitting = true;
+    codexRemote?.close().catch(error => console.error('[codex-remote]', error.message));
+    aiWorkflowEditMcp.closeAll();
     controlAgent.stop();
+    try { require('./services/network-download').shutdown(); } catch {}
+    try { require('./services/music-download').shutdown(); } catch {}
     try { localStore.close(); } catch {}
     if (clockWin && !clockWin.isDestroyed()) {
         writeClockConfig({ visible: true, bounds: clockWin.getBounds() });

@@ -86,6 +86,8 @@ onBeforeUnmount(() => {
 .code-text-editor :deep(.cm-editor) { height: 100%; font-size: 13px; }
 .code-text-editor :deep(.cm-scroller) { overflow: auto; font-family: Consolas, "Cascadia Mono", "Liberation Mono", monospace; }
 .code-text-editor :deep(.cm-gutters) { border-right-color: #e5eaf2; background: #f8fafc; color: #94a3b8; }
-.code-text-editor :deep(.cm-activeLine),
+.code-text-editor :deep(.cm-activeLine) { background: rgb(59 130 246 / 6%); }
 .code-text-editor :deep(.cm-activeLineGutter) { background: #eff6ff; }
+.code-text-editor :deep(.cm-selectionBackground) { background: #cbd5e1; }
+.code-text-editor :deep(.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground) { background: #93c5fd; }
 </style>

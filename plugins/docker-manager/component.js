@@ -1,4 +1,4 @@
-;(function(ctx, Vue, ref, reactive, computed, watch, watchEffect, onMounted, onBeforeUnmount, onUnmounted, nextTick, toRef, toRefs, shallowRef, triggerRef, provide, inject, h, defineComponent, Icons, useRemoteConfig) {
+;(function(ctx, Vue, ref, reactive, computed, watch, watchEffect, onMounted, onBeforeUnmount, onUnmounted, nextTick, toRef, toRefs, shallowRef, triggerRef, provide, inject, h, defineComponent, Icons, useRemoteConfig, Terminal, FitAddon) {
 
 var Plus = Icons.Plus
 var Refresh = Icons.Refresh
@@ -1024,6 +1024,8 @@ ctx.exports = {
     var terminalContainer = ref(null)
     var dockerTermHost = ref(null)
     var dockerTerminal = null
+    var dockerFitAddon = null
+    var dockerResizeObserver = null
     var dockerShellId = ''
     var unsubShellData = null
 
@@ -1526,7 +1528,7 @@ ctx.exports = {
         }
       }
       try {
-        var TerminalClass = window.Terminal || (window.xterm && window.xterm.Terminal)
+        var TerminalClass = Terminal || window.Terminal || (window.xterm && window.xterm.Terminal)
         if (!TerminalClass) {
           dockerTermHost.value.innerHTML = '<pre style="color:#e5e7eb;padding:12px;font-size:12px;">Terminal (xterm) 未加载，交互终端不可用。\n请使用容器操作中的命令执行功能。</pre>'
           return
@@ -1535,7 +1537,22 @@ ctx.exports = {
           cursorBlink: true, fontFamily: 'Consolas, "Cascadia Mono", "Liberation Mono", monospace',
           fontSize: 13, rows: 20, cols: 110, theme: { background: '#0f172a', foreground: '#e5e7eb', cursor: '#f8fafc' }
         })
+        if (FitAddon) {
+          dockerFitAddon = new FitAddon()
+          dockerTerminal.loadAddon(dockerFitAddon)
+        }
         dockerTerminal.open(dockerTermHost.value)
+        if (dockerFitAddon) {
+          try { dockerFitAddon.fit() } catch (_) {}
+          if (typeof ResizeObserver !== 'undefined') {
+            dockerResizeObserver = new ResizeObserver(function() {
+              if (!dockerTerminal || !dockerFitAddon) return
+              try { dockerFitAddon.fit() } catch (_) { return }
+              if (dockerShellId) callSsh('resizeShell', { profileId: props.profileId, shellId: dockerShellId, rows: dockerTerminal.rows, cols: dockerTerminal.cols })
+            })
+            dockerResizeObserver.observe(dockerTermHost.value)
+          }
+        }
         dockerTerminal.attachCustomKeyEventHandler(function(e) {
           if (e.ctrlKey && e.shiftKey && e.code === 'KeyC' && e.type === 'keydown') {
             var sel = dockerTerminal.getSelection(); if (sel) navigator.clipboard.writeText(sel); return false
@@ -1546,7 +1563,7 @@ ctx.exports = {
           return true
         })
         dockerTerminal.focus()
-        callSsh('startShell', { profileId: props.profileId, rows: 20, cols: 110 }).then(function(resp) {
+        callSsh('startShell', { profileId: props.profileId, rows: dockerTerminal.rows || 20, cols: dockerTerminal.cols || 110 }).then(function(resp) {
           if (!resp || !resp.ok) { dockerTerminal.write('\r\n' + ((resp && resp.error) || 'Shell 启动失败') + '\r\n'); return }
           dockerShellId = resp.data.shellId
           if (resp.data.buffer) dockerTerminal.write(resp.data.buffer)
@@ -1563,7 +1580,9 @@ ctx.exports = {
 
     function closeTerminal() {
       if (dockerShellId) { callSsh('stopShell', { profileId: props.profileId, shellId: dockerShellId }); dockerShellId = '' }
+      if (dockerResizeObserver) { dockerResizeObserver.disconnect(); dockerResizeObserver = null }
       if (dockerTerminal) { dockerTerminal.dispose(); dockerTerminal = null }
+      dockerFitAddon = null
       terminalContainer.value = null; toolbarExpanded.value = false
     }
 
@@ -2280,4 +2299,4 @@ ctx.exports = {
   }
 }
 
-})(this, Vue, ref, reactive, computed, watch, watchEffect, onMounted, onBeforeUnmount, onUnmounted, nextTick, toRef, toRefs, shallowRef, triggerRef, provide, inject, h, defineComponent, Icons, useRemoteConfig);
+})(this, Vue, ref, reactive, computed, watch, watchEffect, onMounted, onBeforeUnmount, onUnmounted, nextTick, toRef, toRefs, shallowRef, triggerRef, provide, inject, h, defineComponent, Icons, useRemoteConfig, Terminal, FitAddon);

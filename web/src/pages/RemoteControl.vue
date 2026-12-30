@@ -11,6 +11,7 @@
             {{ state.connected ? '控制服务已连接' : '控制服务未连接' }}
           </el-tag>
           <el-button :loading="refreshing" @click="refresh">刷新</el-button>
+          <router-link to="/codex-remote"><el-button>Codex 管理</el-button></router-link>
         </div>
       </header>
 
@@ -36,6 +37,29 @@
           :closable="false"
           title="已允许控制端无需本机确认便可关机或重启这台电脑。"
         />
+      </section>
+
+      <section class="rounded-xl border border-gray-200 bg-white px-5 py-4 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="font-semibold text-gray-900">本机快捷应用 · {{ state.quickApps.length }}</h2>
+            <p class="mt-1 text-sm text-gray-500">选择应用快捷方式，自动保存名称与图标，供其他电脑和手机远程启动。</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <el-button :loading="appsSaving" :disabled="appsSaving" @click="configureApps('add')">添加快捷方式</el-button>
+            <el-button :loading="appsSaving" :disabled="appsSaving" @click="configureApps('sync')">快速设置：同步固定应用</el-button>
+          </div>
+        </div>
+        <p class="mt-2 text-xs text-gray-500">仅同步开始菜单右侧固定的快捷应用，移除已取消固定的条目，并保留手动添加的快捷方式。</p>
+        <div v-if="state.quickApps.length" class="mt-4 grid max-h-80 gap-2 overflow-auto sm:grid-cols-2 lg:grid-cols-3">
+          <div v-for="app in state.quickApps" :key="app.id" class="flex min-w-0 items-center gap-3 border-b border-gray-100 py-2">
+            <img v-if="app.icon" :src="app.icon" alt="" class="h-8 w-8 shrink-0 object-contain" />
+            <span v-else class="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-gray-100 text-sm" aria-hidden="true">{{ app.name.slice(0, 1) }}</span>
+            <span class="min-w-0 flex-1 truncate text-sm" :title="app.name">{{ app.name }}</span>
+            <el-button text :disabled="appsSaving" :aria-label="`移除 ${app.name}`" @click="configureApps('remove', app.id)">移除</el-button>
+          </div>
+        </div>
+        <el-empty v-else :image-size="48" description="尚未配置快捷应用，可添加快捷方式或同步开始菜单固定应用" />
       </section>
 
       <el-alert v-if="state.lastError" type="warning" :closable="false" :title="state.lastError" />
@@ -195,6 +219,24 @@
           </article>
 
           <article class="panel keyboard-panel">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <h2 class="panel-title">快捷应用</h2>
+              <el-button :disabled="!sessionReady || !selected.capabilities?.quickApps" @click="send('apps.list', { offset: 0 })">刷新应用列表</el-button>
+            </div>
+            <p v-if="!selected.capabilities?.quickApps" class="mt-3 text-sm text-gray-500">目标电脑需要更新客户端以支持快捷应用。</p>
+            <div v-else-if="selected.quickApps?.length" class="mt-4 grid max-h-80 grid-cols-2 gap-2 overflow-auto sm:grid-cols-3">
+              <button v-for="app in selected.quickApps" :key="app.id" type="button" :disabled="!sessionReady" :title="`启动 ${app.name}`"
+                class="flex min-w-0 items-center gap-3 rounded-lg border border-gray-200 p-3 text-left hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-50"
+                @click="send('apps.launch', { id: app.id })">
+                <img v-if="app.icon" :src="app.icon" alt="" class="h-8 w-8 shrink-0 object-contain" />
+                <span v-else aria-hidden="true" class="text-gray-500">{{ app.name.slice(0, 1) }}</span>
+                <span class="truncate text-sm">{{ app.name }}</span>
+              </button>
+            </div>
+            <el-empty v-else :image-size="48" :description="selected.quickAppsLoaded ? '目标电脑尚未配置快捷应用，请在该 PC 上添加或同步开始菜单固定应用' : '连接后自动获取，也可点击刷新应用列表重试'" />
+          </article>
+
+          <article class="panel keyboard-panel">
             <div class="panel-title">键盘输入</div>
             <p class="mt-2 text-sm text-gray-500">文字会通过目标电脑剪贴板粘贴到当前聚焦窗口。</p>
             <el-input v-model="inputText" class="mt-4" type="textarea" :rows="4" maxlength="4096" show-word-limit placeholder="输入要发送的文字" />
@@ -234,7 +276,19 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const api = window.electronAPI?.remoteControl
-const state = reactive({ connected: false, selfDeviceId: '', devices: [], fileTransfers: [], transferHistory: [], lastError: '', lastCommandResult: null, allowRemotePowerWithoutConfirmation: false })
+const state = reactive({ connected: false, selfDeviceId: '', devices: [], quickApps: [], fileTransfers: [], transferHistory: [], lastError: '', lastCommandResult: null, allowRemotePowerWithoutConfirmation: false })
+const appsSaving = ref(false)
+
+async function configureApps(action, id) {
+  appsSaving.value = true
+  try {
+    const next = await invoke(() => action === 'add' ? api.addQuickApps() : action === 'sync' ? api.syncQuickApps() : api.removeQuickApp(id))
+    if (next) {
+      applyState(next)
+      if (action === 'sync') ElMessage.success(`已同步，当前共 ${next.quickApps.length} 个快捷应用`)
+    }
+  } finally { appsSaving.value = false }
+}
 const selectedId = ref('')
 const refreshing = ref(false)
 const powerSettingSaving = ref(false)
@@ -253,6 +307,9 @@ const system = computed(() => selected.value?.state?.system || { volumePercent: 
 const screenshot = computed(() => selected.value?.screenshot || null)
 const screenshotUrl = computed(() => screenshot.value?.data ? `data:${screenshot.value.mimeType || 'image/jpeg'};base64,${screenshot.value.data}` : '')
 const sessionReady = computed(() => selected.value?.session?.status === 'connected' && selected.value?.online)
+watch(sessionReady, (ready) => {
+  if (ready && selected.value?.capabilities?.quickApps) send('apps.list', { offset: 0 })
+})
 const sessionLabel = computed(() => sessionReady.value ? `通过${selected.value?.session?.route === 'relay' ? '云端中继' : '局域网'}连接` : '正在建立安全会话…')
 const onlineCount = computed(() => state.devices.filter((device) => device.online).length)
 const mediaProgress = computed(() => {
@@ -435,7 +492,9 @@ async function captureScreen() {
 
 async function confirmPower(command, label) {
   try {
-    const targetHint = ['power.shutdown', 'power.restart'].includes(command) ? '目标电脑还会显示二次确认。' : ''
+    const targetHint = ['power.shutdown', 'power.restart'].includes(command)
+      ? '系统将强制关闭目标电脑中正在运行的应用，未保存的内容可能丢失。目标电脑还会显示二次确认。'
+      : ''
     await ElMessageBox.confirm(`确定要让“${selected.value?.name}”${label}吗？${targetHint}`, `${label}电脑`, { type: 'warning', confirmButtonText: label, cancelButtonText: '取消' })
     await send(command)
   } catch {}
@@ -463,6 +522,7 @@ watch(() => state.lastCommandResult, (result) => {
   if (!result?.timestamp || result.timestamp === lastResultTimestamp) return
   lastResultTimestamp = result.timestamp
   if (!result.ok) ElMessage.error(result.error || '目标电脑执行失败')
+  else if (result.launchedApp) ElMessage.success(`已请求启动 ${result.launchedApp}`)
 }, { deep: true })
 
 watch(() => system.value.volumePercent, (value) => {
